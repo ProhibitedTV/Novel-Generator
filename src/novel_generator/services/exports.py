@@ -307,6 +307,15 @@ def export_run_artifacts(
     return artifacts
 
 
+def _lf(text: str) -> str:
+    """Use one line-ending convention before parsing or writing manuscript text."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _chapter_prose(chapter: ChapterDraft) -> str:
+    return sanitize_chapter_content(_lf(chapter.content or ""))
+
+
 def require_complete_manuscript(run: GenerationRun, chapters: list[ChapterDraft]) -> None:
     """Reject incomplete or misordered source before writing a finished book."""
     expected = list(range(1, run.requested_chapters + 1))
@@ -319,7 +328,7 @@ def require_complete_manuscript(run: GenerationRun, chapters: list[ChapterDraft]
     empty = [
         chapter.chapter_number
         for chapter in chapters
-        if not sanitize_chapter_content(chapter.content or "")
+        if not _chapter_prose(chapter)
     ]
     if empty:
         raise ValueError(
@@ -383,7 +392,7 @@ def export_publication_artifact(
 def render_markdown(project: Project, chapters: list[ChapterDraft]) -> str:
     lines = [f"# {project.title}", ""]
     for chapter in chapters:
-        content = sanitize_chapter_content(chapter.content or "")
+        content = _chapter_prose(chapter)
         lines.extend(
             [
                 f"## Chapter {chapter.chapter_number}: {chapter.title}",
@@ -392,7 +401,7 @@ def render_markdown(project: Project, chapters: list[ChapterDraft]) -> str:
                 "",
             ]
         )
-    return "\n".join(lines).strip() + "\n"
+    return _lf("\n".join(lines)).strip() + "\n"
 
 
 def render_docx(project: Project, chapters: list[ChapterDraft], destination: Path) -> None:
@@ -402,7 +411,7 @@ def render_docx(project: Project, chapters: list[ChapterDraft], destination: Pat
         document.styles[style_name].font.color.rgb = None
     document.add_heading(project.title, level=0)
     for chapter in chapters:
-        content = sanitize_chapter_content(chapter.content or "")
+        content = _chapter_prose(chapter)
         heading = document.add_heading(f"Chapter {chapter.chapter_number}: {chapter.title}", level=1)
         heading.paragraph_format.page_break_before = True
         add_manuscript_content(document, content)
@@ -427,11 +436,11 @@ def render_publication_markdown(
             [
                 f"## Chapter {chapter.chapter_number}: {chapter.title}",
                 "",
-                sanitize_chapter_content(chapter.content or ""),
+                _chapter_prose(chapter),
                 "",
             ]
         )
-    return "\n".join(line.rstrip() for line in lines).strip() + "\n"
+    return _lf("\n".join(line.rstrip() for line in lines)).strip() + "\n"
 
 
 def render_publication_docx(
@@ -457,7 +466,7 @@ def render_publication_docx(
         heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         heading.style = document.styles["Heading 1"]
         heading.add_run(f"Chapter {chapter.chapter_number}: {chapter.title}")
-        add_manuscript_content(document, sanitize_chapter_content(chapter.content or ""))
+        add_manuscript_content(document, _chapter_prose(chapter))
     document.save(destination)
 
 
