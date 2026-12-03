@@ -8,6 +8,7 @@ import tempfile
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.shared import Inches, Pt
 
 from ..models import Artifact, ChapterDraft, GenerationRun, Project
@@ -466,6 +467,11 @@ def _configure_publication_document(document: Document, profile: ExportProfile) 
     if profile.page_width_inches and profile.page_height_inches:
         section.page_width = Inches(profile.page_width_inches)
         section.page_height = Inches(profile.page_height_inches)
+        # Word treats left/right as inside/outside only with mirrored facing
+        # pages. The blank Word template's next settings are proof/tab stops.
+        document.settings.element.insert_element_before(
+            OxmlElement("w:mirrorMargins"), "w:proofState", "w:defaultTabStop",
+        )
     section.top_margin = Inches(profile.top_margin_inches)
     section.bottom_margin = Inches(profile.bottom_margin_inches)
     section.left_margin = Inches(profile.inner_margin_inches)
