@@ -140,7 +140,16 @@ def compile_chapter_recall(
         chapter
         for chapter in list(getattr(run, "chapters", None) or [])
         if int(getattr(chapter, "chapter_number", 0) or 0) < chapter_number
-        and (getattr(chapter, "summary", None) or getattr(chapter, "continuity_update", None))
+        and (
+            getattr(chapter, "summary", None)
+            or getattr(chapter, "continuity_update", None)
+            # Recovered or imported chapters can have finished prose but no
+            # derived notes. Use that evidence only when completion is known.
+            or (
+                getattr(chapter, "status", None) == "completed"
+                and str(getattr(chapter, "content", "") or "").strip()
+            )
+        )
     ]
     prior.sort(key=lambda chapter: int(getattr(chapter, "chapter_number", 0) or 0))
     if not prior:

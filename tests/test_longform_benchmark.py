@@ -38,3 +38,24 @@ def test_synthetic_longform_final_qa_retains_prose_and_exposes_publication_block
     assert debt["_ending_debt_audit"]["central_candidate_count"] >= 1
     assert any("ending promise" in blocker for blocker in blockers)
     assert any("materially under target" in blocker for blocker in blockers)
+
+
+def test_synthetic_64_chapter_benchmark_exercises_feasible_behind_pace_case() -> None:
+    run = build_synthetic_longform_run(64)
+    report = run_longform_benchmark(64)
+
+    assert run.target_word_count == 160_000
+    assert run.min_words_per_chapter * 64 <= run.target_word_count <= run.max_words_per_chapter * 64
+    assert report["observations"]["pace_status"] == "behind"
+    assert report["observations"]["pace_delta_words"] == -6_900
+    assert report["observations"]["adaptive_target_words"] == 2_669
+    assert report["observations"]["target_reachable_with_configured_max"] is True
+    assert report["score"] == "9/9"
+
+
+def test_synthetic_pacing_fixture_metadata_matches_actual_prose_length() -> None:
+    for size in (32, 64):
+        run = build_synthetic_longform_run(size)
+        assert run.chapters[0].word_count == 2_200
+        assert run.chapters[-1].word_count == 1_600
+        assert all(chapter.word_count == len(chapter.content.split()) for chapter in run.chapters)

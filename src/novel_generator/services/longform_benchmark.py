@@ -99,7 +99,9 @@ def _chapter(number: int, *, word_count: int = 2200) -> SimpleNamespace:
         "focus": [f"Preserve consequence {number}"],
         "revision_required": False,
     }
-    content = (f"Chapter {number} scene prose with concrete action and consequence. " * 90).strip()
+    scene_words = f"Chapter {number} scene prose with concrete action and consequence.".split()
+    repeats = (word_count + len(scene_words) - 1) // len(scene_words)
+    content = " ".join((scene_words * repeats)[:word_count])
     return SimpleNamespace(
         chapter_number=number,
         title=f"Archive Chapter {number}",
@@ -115,16 +117,18 @@ def _chapter(number: int, *, word_count: int = 2200) -> SimpleNamespace:
 
 def build_synthetic_longform_run(chapter_count: int = 32) -> SimpleNamespace:
     total = max(12, int(chapter_count))
-    chapters = [_chapter(number) for number in range(1, total)]
+    late_cutoff = max(1, (total * 2) // 3)
+    chapters = [
+        _chapter(number, word_count=1_600 if number > late_cutoff else 2_200)
+        for number in range(1, total)
+    ]
     outline = [_outline_row(number, total) for number in range(1, total + 1)]
 
     # Introduce a gradual final-third quality/length decline. This lets the benchmark verify that
     # whole-book QA sees a slope that no single catastrophic chapter would necessarily reveal.
-    late_cutoff = max(1, (total * 2) // 3)
     for chapter in chapters:
         if int(chapter.chapter_number) <= late_cutoff:
             continue
-        chapter.word_count = 1600
         chapter.qa_notes = {
             **chapter.qa_notes,
             "forward_motion_score": 6,
@@ -207,7 +211,9 @@ def build_synthetic_longform_run(chapter_count: int = 32) -> SimpleNamespace:
     }
     return SimpleNamespace(
         requested_chapters=total,
-        target_word_count=80_000,
+        # Scale the book target with chapter count; 80,000 words for 64 chapters
+        # would be below the configured 1,800-word chapter minimum.
+        target_word_count=2_500 * total,
         min_words_per_chapter=1_800,
         max_words_per_chapter=3_200,
         outline=outline,
@@ -295,6 +301,8 @@ def run_longform_benchmark(chapter_count: int = 32) -> dict[str, Any]:
             "tarin_last_touched_chapter": tarin.get("last_touched_chapter"),
             "tarin_dormant_for_chapters": tarin.get("dormant_for_chapters"),
             "tarin_future_touches": tarin.get("upcoming_planned_touches", []),
+            "pace_status": pacing.get("pace_status"),
+            "pace_delta_words": pacing.get("pace_delta_words"),
             "adaptive_target_words": pacing.get("adaptive_target_this_chapter"),
             "target_reachable_with_configured_max": pacing.get("target_reachable_with_configured_max"),
             "ending_phase": convergence.get("phase"),
