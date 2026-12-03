@@ -22,8 +22,13 @@ _INTENTIONAL_CLOSURE_MARKERS = (
     "transformed into aftermath",
 )
 _NEGATION_RE = re.compile(r"\b(?:not|never|isn't|wasn't|isnt|wasnt|without)\b", re.IGNORECASE)
-_CHAPTER_HEADING_RE = re.compile(r"^\s*(?:#{1,6}\s*)?chapter\s+\d+\b", re.IGNORECASE)
-_MARKDOWN_FENCE_RE = re.compile(r"^\s*```", re.MULTILINE)
+# Keep the historical first-line plain-heading check, but only treat explicit
+# Markdown syntax as a heading later in the prose.
+_CHAPTER_HEADING_RE = re.compile(
+    r"(?:\A\s*(?:#{1,6}[ \t]*)?|^[ \t]{0,3}#{1,6}[ \t]+)chapter[ \t]+\d+\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_MARKDOWN_FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)", re.MULTILINE)
 _CLASSIFICATION_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_\-']{2,}")
 _CLASSIFICATION_STOP = {
     "about",
@@ -157,9 +162,9 @@ def _new_final_edit_semantic_regressions(before: str, after: str) -> list[str]:
     if introduced_abstract:
         reasons.append("final edit introduced a new abstract/outline-summary ending pattern")
 
-    if _CHAPTER_HEADING_RE.search(after) and not _CHAPTER_HEADING_RE.search(before):
+    if len(_CHAPTER_HEADING_RE.findall(after)) > len(_CHAPTER_HEADING_RE.findall(before)):
         reasons.append("final edit introduced a chapter heading despite prose-only instructions")
-    if _MARKDOWN_FENCE_RE.search(after) and not _MARKDOWN_FENCE_RE.search(before):
+    if len(_MARKDOWN_FENCE_RE.findall(after)) > len(_MARKDOWN_FENCE_RE.findall(before)):
         reasons.append("final edit introduced a markdown fence into manuscript prose")
     return reasons
 
