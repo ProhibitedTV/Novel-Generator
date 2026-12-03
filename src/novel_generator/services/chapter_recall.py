@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 
-_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_\-']{2,}")
+_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_\-']{2,}", re.IGNORECASE | re.ASCII)
 _STOP = {
     "about", "after", "again", "before", "being", "chapter", "could", "from", "have", "into",
     "more", "must", "only", "other", "should", "story", "than", "that", "their", "there", "these",
@@ -76,6 +76,37 @@ def _candidate_text(chapter: Any) -> str:
     )
 
 
+def _evidence_window(paragraph: str, focus_terms: set[str], limit: int = 600) -> tuple[str, set[str]] | None:
+    # Find the first window with the most distinct terms, not the most
+    # repetitions of a name. Use original character offsets for exact slicing.
+    hits = [
+        (match.start(), match.end(), match.group().lower())
+        for match in _TOKEN_RE.finditer(paragraph)
+        if match.group().lower() in focus_terms and match.end() - match.start() <= limit
+    ]
+    prefix_matches = {token for _, end, token in hits if end <= limit}
+    if prefix_matches == focus_terms:
+        return paragraph[:limit], prefix_matches
+    counts: dict[str, int] = {}
+    left = best_start = best_end = 0
+    best_terms: set[str] = set()
+    for _, end, token in hits:
+        counts[token] = counts.get(token, 0) + 1
+        while end - hits[left][0] > limit:
+            expired = hits[left][2]
+            counts[expired] -= 1
+            if not counts[expired]:
+                del counts[expired]
+            left += 1
+        if len(counts) > len(best_terms):
+            best_start, best_end, best_terms = hits[left][0], end, set(counts)
+    if len(best_terms) < 2:
+        return None
+    # Leave some preceding prose where the match span has room for it.
+    start = max(0, best_end - limit, min(best_start - 96, len(paragraph) - limit))
+    return paragraph[start:start + limit], best_terms
+
+
 def _source_matches(chapter: Any, focus_terms: set[str]) -> list[dict[str, Any]]:
     """Retrieve exact, bounded excerpts from saved prose, never from the outline."""
     if not focus_terms:
@@ -88,12 +119,15 @@ def _source_matches(chapter: Any, focus_terms: set[str]) -> list[dict[str, Any]]
         # A single common name is insufficient to select an evidentiary excerpt.
         if len(overlap) < 2:
             continue
-        score = len(overlap) * 10 + sum(2 for token in overlap if len(token) >= 7)
-        ranked.append((score, number, paragraph.strip()))
+        excerpt = _evidence_window(paragraph.strip(), overlap)
+        if excerpt:
+            text, matched_terms = excerpt
+            score = len(matched_terms) * 10 + sum(2 for token in matched_terms if len(token) >= 7)
+            ranked.append((score, number, text, len(paragraph.strip()) > len(text)))
     ranked.sort(key=lambda row: (-row[0], row[1]))
     return [
-        {"paragraph_number": number, "excerpt": paragraph[:600], "truncated": len(paragraph) > 600}
-        for _, number, paragraph in ranked[:2]
+        {"paragraph_number": number, "excerpt": text, "truncated": truncated}
+        for _, number, text, truncated in ranked[:2]
     ]
 
 
