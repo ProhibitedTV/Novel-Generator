@@ -1,11 +1,12 @@
 """Persisted cooldowns for transient provider outages during unattended runs."""
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from ..models import GenerationRun, RunEvent, RunStageAttempt, RunStatus
 from ..repositories import record_event, interrupt_unsaved_editorial_repair
 from .provider_errors import ProviderTransportError
+from .run_diagnostics import safe_message
 
 
 def schedule_provider_retry(session, run, settings, error, *, now=None):
@@ -67,7 +68,9 @@ def schedule_provider_retry(session, run, settings, error, *, now=None):
     run.current_step = "provider_wait"
     run.worker_id = None
     run.completed_at = None
-    run.error_message = f"Provider temporarily unavailable; automatic retry at {due.isoformat()} UTC. {error}"
+    # The status row and event history expose this string before the
+    # diagnostics endpoint can redact it, so sanitize before persisting.
+    run.error_message = f"Provider temporarily unavailable; automatic retry at {due.isoformat()} UTC. {safe_message(error)}"
     record_event(session, run, "provider_retry_scheduled", {
         "message": run.error_message, "retry_at": due.isoformat(), "attempt": attempts + 1,
         "limit": limit if limit >= 0 else None,
@@ -76,6 +79,29 @@ def schedule_provider_retry(session, run, settings, error, *, now=None):
     })
     session.commit()
     session.expire(run, ["events"])
+    return True
+
+
+def _update_waiting_retry(session, run, observed_event, **values):
+    # The schedule can change even if the run returns to provider_wait.
+    # Compare its event ID as well as the row's current eligibility.
+    latest = select(func.max(RunEvent.id)).where(
+        RunEvent.run_id == run.id,
+        RunEvent.event_type == "provider_retry_scheduled",
+    ).scalar_subquery()
+    observed_id = observed_event.id if observed_event is not None else None
+    changed = session.execute(
+        update(GenerationRun).where(
+            GenerationRun.id == run.id,
+            GenerationRun.status == RunStatus.QUEUED,
+            GenerationRun.current_step == "provider_wait",
+            GenerationRun.cancel_requested.is_(False),
+            latest == observed_id,
+        ).values(**values).execution_options(synchronize_session=False)
+    )
+    if changed.rowcount != 1:
+        return False
+    session.refresh(run)
     return True
 
 
@@ -103,20 +129,22 @@ def release_provider_retries(session, *, now=None):
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             # A malformed persisted schedule cannot safely auto-resume. Fail
             # this run with diagnostics instead of crashing the entire worker.
-            run.status = RunStatus.FAILED
-            run.current_step = "failed"
-            run.worker_id = None
-            run.completed_at = now
-            run.error_message = f"Provider retry schedule is invalid: {exc}. Resume the saved run to retry."
-            record_event(session, run, "provider_retry_invalid", {
-                "message": run.error_message, "failed_step": "provider_wait",
-            })
+            message = f"Provider retry schedule is invalid: {exc}. Resume the saved run to retry."
+            if _update_waiting_retry(
+                session, run, event, status=RunStatus.FAILED, current_step="failed",
+                worker_id=None, completed_at=now, error_message=message,
+            ):
+                record_event(session, run, "provider_retry_invalid", {
+                    "message": message, "failed_step": "provider_wait",
+                })
             continue
         if due > now:
             continue
-        run.current_step = "queued"
-        run.error_message = None
-        run.recovery_count += 1
+        if not _update_waiting_retry(
+            session, run, event, current_step="queued", error_message=None,
+            recovery_count=GenerationRun.recovery_count + 1,
+        ):
+            continue
         record_event(session, run, "provider_retry_ready", {
             "message": "Provider cooldown ended; resuming automatically from saved work.",
             "attempt": event.payload["attempt"],
