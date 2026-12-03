@@ -3,7 +3,9 @@ from __future__ import annotations
 import functools
 import inspect
 import re
-from typing import Any, Callable
+from collections import Counter
+from itertools import islice
+from typing import Any, Callable, Iterable
 
 from .editorial import ABSTRACT_ENDING_PATTERNS, META_LANGUAGE_PATTERNS
 from .ending_debt import compile_ending_debt_audit
@@ -164,6 +166,45 @@ def _new_final_edit_semantic_regressions(before: str, after: str) -> list[str]:
     return reasons
 
 
+def _chapter_coverage_blockers(run: Any, chapters: list[Any]) -> list[str]:
+    """Check chapter identity and saved prose independently of the word budget."""
+    counts = Counter(int(getattr(chapter, "chapter_number", 0) or 0) for chapter in chapters)
+    try:
+        requested = int(getattr(run, "requested_chapters", 0) or 0)
+    except (TypeError, ValueError):
+        requested = 0
+
+    blockers: list[str] = []
+
+    def add(prefix: str, numbers: Iterable[int], *, count: int | None = None) -> None:
+        first = list(islice(numbers, 13))
+        if first:
+            suffix = ""
+            if len(first) > 12:
+                suffix = f" (and {count - 12} more)" if count is not None else " (and more)"
+            blockers.append(f"{prefix}: " + ", ".join(map(str, first[:12])) + suffix + ".")
+
+    add("Duplicate chapter number(s)", (number for number, count in counts.items() if count > 1))
+    if requested > 0:
+        valid_count = sum(1 <= number <= requested for number in counts)
+        if valid_count < requested:
+            add(
+                "Missing requested chapter(s)",
+                (number for number in range(1, requested + 1) if number not in counts),
+                count=requested - valid_count,
+            )
+        add(f"Chapter number(s) outside the requested range 1–{requested}",
+            (number for number in counts if not 1 <= number <= requested))
+
+    blank = sorted({
+        int(getattr(chapter, "chapter_number", 0) or 0)
+        for chapter in chapters
+        if not str(getattr(chapter, "content", "") or "").strip()
+    })
+    add("Chapter(s) without manuscript prose", blank)
+    return blockers
+
+
 def compile_publication_blockers(run: Any, qa_report: Any) -> list[str]:
     """Return deterministic conditions that should veto a publication-ready label.
 
@@ -172,9 +213,9 @@ def compile_publication_blockers(run: Any, qa_report: Any) -> list[str]:
     """
 
     chapters = _chapters(run)
-    blockers: list[str] = []
     if not chapters:
         return ["No completed chapters were available to the publication-readiness guard."]
+    blockers = _chapter_coverage_blockers(run, chapters)
 
     total_words = sum(_word_count(chapter) for chapter in chapters)
     try:
