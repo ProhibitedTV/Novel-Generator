@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from ..models import GenerationRun, RunEvent, RunStageAttempt, RunStatus
 from ..repositories import record_event, interrupt_unsaved_editorial_repair
 from .provider_errors import ProviderTransportError
+from .run_diagnostics import safe_message
 
 
 def schedule_provider_retry(session, run, settings, error, *, now=None):
@@ -67,7 +68,9 @@ def schedule_provider_retry(session, run, settings, error, *, now=None):
     run.current_step = "provider_wait"
     run.worker_id = None
     run.completed_at = None
-    run.error_message = f"Provider temporarily unavailable; automatic retry at {due.isoformat()} UTC. {error}"
+    # The status row and event history expose this string before the
+    # diagnostics endpoint can redact it, so sanitize before persisting.
+    run.error_message = f"Provider temporarily unavailable; automatic retry at {due.isoformat()} UTC. {safe_message(error)}"
     record_event(session, run, "provider_retry_scheduled", {
         "message": run.error_message, "retry_at": due.isoformat(), "attempt": attempts + 1,
         "limit": limit if limit >= 0 else None,
