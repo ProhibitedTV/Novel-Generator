@@ -156,6 +156,18 @@ def export_profile(profile_id: str) -> ExportProfile:
         raise ValueError("Choose a supported export profile.") from exc
 
 
+def _valid_isbn(value: str) -> bool:
+    digits = value.replace("-", "").replace(" ", "").upper()
+    if re.fullmatch(r"[0-9]{9}[0-9X]", digits):
+        weighted = sum((10 - index) * (10 if digit == "X" else int(digit))
+                       for index, digit in enumerate(digits))
+        return weighted % 11 == 0
+    if re.fullmatch(r"(?:978|979)[0-9]{10}", digits):
+        return sum(int(digit) * (1 if index % 2 == 0 else 3)
+                   for index, digit in enumerate(digits)) % 10 == 0
+    return False
+
+
 def _normalize_front_matter(front_matter: PublicationFrontMatter | dict[str, str] | None) -> PublicationFrontMatter:
     if front_matter is None:
         raise ValueError("Publication front matter is required for publication exports.")
@@ -200,6 +212,8 @@ def _normalize_front_matter(front_matter: PublicationFrontMatter | dict[str, str
             + ", ".join(placeholder_values.keys())
             + "."
         )
+    if payload.isbn and not _valid_isbn(payload.isbn):
+        raise ValueError("Publication front matter needs a valid ISBN-10 or ISBN-13, or leave ISBN blank.")
     return payload
 
 
