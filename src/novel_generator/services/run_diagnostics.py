@@ -34,6 +34,11 @@ def _utc(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+def _object(value):
+    """Optional historical JSON cannot make the operational endpoints fail."""
+    return value if isinstance(value, dict) else {}
+
+
 def read_status(session, run_id, *, stale_after_seconds):
     row = session.execute(select(
         GenerationRun.id, GenerationRun.status, GenerationRun.current_step,
@@ -59,7 +64,7 @@ def read_status(session, run_id, *, stale_after_seconds):
       .order_by(RunStageAttempt.id.desc()).limit(1)).one_or_none()
     adaptive = None
     if metric_row is not None:
-        metrics = (metric_row.attempt_metadata or {}).get("provider_metrics") or {}
+        metrics = _object(_object(metric_row.attempt_metadata).get("provider_metrics"))
         if metrics.get("adaptive_policy"):
             allowed = ("adaptive_policy", "configured_context_tokens", "effective_context_tokens",
                        "estimated_required_context_tokens", "model_context_limit",
@@ -74,7 +79,8 @@ def read_status(session, run_id, *, stale_after_seconds):
         retry = session.scalar(select(RunEvent.payload).where(
             RunEvent.run_id == run_id, RunEvent.event_type == "provider_retry_scheduled",
         ).order_by(RunEvent.sequence.desc()).limit(1))
-        retry_at = (retry or {}).get("retry_at")
+        raw_retry_at = _object(retry).get("retry_at")
+        retry_at = raw_retry_at if isinstance(raw_retry_at, str) else None
     return {
         "run_id": row.id, "status": row.status.value, "step": row.current_step,
         "chapter": row.current_chapter, "provider": row.provider_name, "model": row.model_name,
@@ -108,13 +114,16 @@ def diagnostics_text(session, run_id, *, stale_after_seconds):
     lines += ["", "Recent failure and recovery events (newest first):"]
     for event in events:
         lines.append(f"#{event.sequence} {event.event_type}")
-        payload = event.payload or {}
+        payload = _object(event.payload)
         for key in ("failed_step", "interrupted_step", "chapter_number", "error_type", "message",
                     "error", "repair_error", "retry_at", "attempt", "attempts", "limit", "reason"):
             if payload.get(key) is not None:
                 lines.append(f"  {key}: {safe_message(payload[key])}")
-        for cause in (payload.get("causes") or [])[:5]:
-            lines.append(f"  cause {safe_message(cause.get('type'))}: {safe_message(cause.get('message'))}")
+        causes = payload.get("causes")
+        if isinstance(causes, list):
+            for cause in causes[:5]:
+                if isinstance(cause, dict):
+                    lines.append(f"  cause {safe_message(cause.get('type'))}: {safe_message(cause.get('message'))}")
     attempts = session.execute(select(
         RunStageAttempt.stage, RunStageAttempt.chapter_number, RunStageAttempt.provider_name,
         RunStageAttempt.model_name, RunStageAttempt.status, RunStageAttempt.error_type,
