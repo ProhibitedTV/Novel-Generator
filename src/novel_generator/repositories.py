@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from .models import (
@@ -461,23 +461,40 @@ def create_chapters_from_outline(session: Session, run: GenerationRun) -> list[C
 
 
 def claim_next_queued_run(session: Session, worker_id: str | None = None) -> GenerationRun | None:
-    stmt = (
-        select(GenerationRun)
-        .where(GenerationRun.status == RunStatus.QUEUED, GenerationRun.cancel_requested.is_(False))
-        .where(GenerationRun.current_step != "provider_wait")
-        .order_by(GenerationRun.created_at.asc())
+    eligible = (
+        GenerationRun.status == RunStatus.QUEUED,
+        GenerationRun.cancel_requested.is_(False),
+        GenerationRun.current_step != "provider_wait",
+    )
+    run_id = session.scalar(
+        select(GenerationRun.id).where(*eligible)
+        .order_by(GenerationRun.created_at.asc(), GenerationRun.id.asc())
         .limit(1)
     )
-    run = session.scalar(stmt)
-    if run is None:
+    if run_id is None:
         return None
-    run.status = RunStatus.RUNNING
-    run.current_step = "starting"
-    run.started_at = run.started_at or datetime.utcnow()
-    run.worker_id = worker_id
-    run.last_heartbeat_at = datetime.utcnow()
-    run.error_message = None
-    session.flush()
+
+    # Selection doesn't reserve the row. A competing worker or user
+    # cancellation can win before the update; only the winner may start it.
+    now = datetime.utcnow()
+    claimed = session.execute(
+        update(GenerationRun)
+        .where(GenerationRun.id == run_id, *eligible)
+        .values(
+            status=RunStatus.RUNNING,
+            current_step="starting",
+            started_at=func.coalesce(GenerationRun.started_at, now),
+            worker_id=worker_id,
+            last_heartbeat_at=now,
+            error_message=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        return None
+    run = session.get(GenerationRun, run_id, populate_existing=True)
+    if run is None:
+        raise RuntimeError("Claimed run disappeared before writing its start event.")
     record_event(session, run, "run_started", {"message": "Worker claimed the run."})
     return run
 
