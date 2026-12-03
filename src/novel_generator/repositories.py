@@ -516,8 +516,28 @@ def recover_running_runs(
         stmt = stmt.where(
             (GenerationRun.last_heartbeat_at.is_(None)) | (GenerationRun.last_heartbeat_at < cutoff)
         )
-    runs = list(session.scalars(stmt))
+    runs = list(session.scalars(stmt.order_by(GenerationRun.id)))
+    recovered = 0
     for run in runs:
+        # Fence the candidate before touching stage telemetry. The selection
+        # can race a heartbeat, cancellation or another worker's transition.
+        # A matching UPDATE locks the row through this transaction on both
+        # SQLite and PostgreSQL without modifying its progress timestamp.
+        claimed = session.execute(
+            GenerationRun.__table__.update()
+            .where(
+                GenerationRun.id == run.id,
+                GenerationRun.status == RunStatus.RUNNING,
+                GenerationRun.worker_id == run.worker_id,
+                GenerationRun.last_heartbeat_at == run.last_heartbeat_at,
+                GenerationRun.cancel_requested == run.cancel_requested,
+                GenerationRun.updated_at == run.updated_at,
+            )
+            .values(updated_at=GenerationRun.updated_at)
+        )
+        if claimed.rowcount != 1:
+            continue
+        recovered += 1
         # Only runs whose ownership is being recovered may have their calls closed.
         # A dead worker cannot finish these rows, and leaving them running makes
         # historical calls indistinguishable from the new owner's actual work.
@@ -565,4 +585,4 @@ def recover_running_runs(
                 "interrupted_stage_attempts": len(interrupted),
             },
         )
-    return len(runs)
+    return recovered
