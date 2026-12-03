@@ -69,12 +69,14 @@ def save_draft_edition(session, run, chapters, artifacts_dir, stage):
     data = "\n".join(lines).encode("utf-8")
     checksum = _digest(data)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Atomic replacement of a new snapshot; never overwrite a previously
-    # saved edition. A file left before its DB event can be recovered only
-    # if it exactly matches the currently committed source.
-    if path.exists():
+    # A file left before its DB event can be recovered only if it exactly
+    # matches the currently committed source, including after a concurrent write.
+    def verify_existing():
         if _digest(path.read_bytes()) != checksum:
             raise RuntimeError(f"Unregistered {stage} edition differs from saved source; preserved both manuscript and edition.")
+
+    if path.exists():
+        verify_existing()
     else:
         fd, temp = tempfile.mkstemp(prefix=stage + "-", dir=path.parent)
         try:
@@ -82,7 +84,15 @@ def save_draft_edition(session, run, chapters, artifacts_dir, stage):
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp, path)
+            try:
+                # Windows rename refuses an existing destination. POSIX
+                # rename would replace it, so publish a same-directory link.
+                if os.name == "nt":
+                    os.rename(temp, path)
+                else:
+                    os.link(temp, path)
+            except FileExistsError:
+                verify_existing()
         finally:
             if os.path.exists(temp):
                 os.unlink(temp)

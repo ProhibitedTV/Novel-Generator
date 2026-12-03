@@ -182,7 +182,7 @@ def test_publication_docx_profile_adds_front_matter_page_size_and_page_breaks(tm
         chapters,
         "print_6x9",
         include_ai_disclosure=True,
-        front_matter=_front_matter(isbn="978-1-23456-789-0"),
+        front_matter=_front_matter(isbn="978-0-11-000222-4"),
     )
 
     document = Document(tmp_path / artifact.relative_path)
@@ -195,7 +195,7 @@ def test_publication_docx_profile_adds_front_matter_page_size_and_page_breaks(tm
     assert round(document.sections[0].page_height.inches, 1) == 9.0
     assert "Copyright (c) 2026 Ada Writer. All rights reserved." in text
     assert "Publisher: Glass Orchard Press" in text
-    assert "ISBN: 978-1-23456-789-0" in text
+    assert "ISBN: 978-0-11-000222-4" in text
     assert "Dedication" in text
     assert "Author Note" in text
     assert "AI-Assisted Disclosure" in text
