@@ -7,7 +7,7 @@ def verify_manuscript_exports(run, chapters, artifact_paths):
     """Compare saved exports with the current manuscript's rendered content.
 
     Word ZIP metadata and formatting can differ without changing the book.
-    Compare ordered paragraph text, including table cells, rather than ZIP bytes.
+    Compare ordered visible paragraph text, including table cells, not ZIP bytes.
     Exporter layout/formatting behavior has its own regression coverage.
     """
     from docx import Document
@@ -25,9 +25,19 @@ def verify_manuscript_exports(run, chapters, artifact_paths):
         expected.seek(0)
         def text_rows(document):
             rows = []
+            run_tag, properties, vanish, value = map(qn, ("w:r", "w:rPr", "w:vanish", "w:val"))
             for paragraph in document.element.body.iter(qn("w:p")):
                 parts = []
+                hidden_runs = set()
+                for run in paragraph.iter(run_tag):
+                    marker = run.find(f"{properties}/{vanish}")
+                    if marker is not None and marker.get(value) not in {"0", "false", "off"}:
+                        hidden_runs.add(run)
                 for node in paragraph.iter():
+                    # Word normally hides directly marked runs even though
+                    # their text still lives in the saved XML.
+                    if node.getparent() in hidden_runs:
+                        continue
                     if node.tag == qn("w:t"):
                         parts.append(node.text or "")
                     elif node.tag == qn("w:tab"):

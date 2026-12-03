@@ -216,6 +216,11 @@ def _rewrite_manuscript_qa(
 ) -> list[dict[str, str]]:
     packet = compile_manuscript_qa_capsules(chapters or [], max_chars=max_chars)
     compact_json = json.dumps(packet.chapters, ensure_ascii=False, separators=(",", ":"))
+    if packet.mode == "index":
+        warning = "Prose evidence did not fit in the chapter packet."
+        if packet.omitted_chapters:
+            warning += f" {packet.omitted_chapters} chapter records were omitted."
+        compact_json += "\n" + warning + " This is not a complete manuscript audit."
     label = "Chapter summaries and QA notes:\n"
     marker = "\n\nReturn a JSON object with exactly these keys:"
     rewritten: list[dict[str, str]] = []

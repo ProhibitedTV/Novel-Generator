@@ -34,14 +34,30 @@ def approve_outline_review(session: Session, run: GenerationRun) -> GenerationRu
 def resume_failed_run(session: Session, run: GenerationRun) -> GenerationRun:
     if run.status != RunStatus.FAILED:
         raise ValueError("Only failed runs can be resumed from checkpoint.")
-    run.status = RunStatus.QUEUED
-    run.current_step = "queued"
-    run.error_message = None
-    run.completed_at = None
-    run.cancel_requested = False
-    run.worker_id = None
-    run.last_heartbeat_at = None
-    run.recovery_count += 1
+    # A stale request may be racing another resume, an active claim, or a
+    # newer failure. Reserve the exact failed state before changing anything.
+    resumed = session.execute(
+        GenerationRun.__table__.update()
+        .where(
+            GenerationRun.id == run.id,
+            GenerationRun.status == RunStatus.FAILED,
+            GenerationRun.updated_at == run.updated_at,
+            GenerationRun.recovery_count == run.recovery_count,
+        )
+        .values(
+            status=RunStatus.QUEUED,
+            current_step="queued",
+            error_message=None,
+            completed_at=None,
+            cancel_requested=False,
+            worker_id=None,
+            last_heartbeat_at=None,
+            recovery_count=GenerationRun.recovery_count + 1,
+        )
+    )
+    if resumed.rowcount != 1:
+        raise ValueError("Run state changed before it could be resumed. Refresh and check its current status.")
+    session.refresh(run)
     record_event(
         session,
         run,

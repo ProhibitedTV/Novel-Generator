@@ -17,7 +17,7 @@ from .longform_runtime import install_longform_runtime
 from .pipeline import process_run_safe
 from .providers import ProviderManager
 from .run_recovery import release_provider_retries
-from .worker_heartbeat import maintain_worker_heartbeat
+from .worker_heartbeat import maintain_worker_heartbeat, publish_heartbeat
 from .publication_guard_runtime import install_publication_guard_runtime
 from .recall_runtime import install_recall_runtime
 from .structured_schema_runtime import install_structured_schema_runtime
@@ -105,8 +105,13 @@ def run_worker_loop(settings: Settings) -> None:
                 continue
             provider_configs = ensure_provider_configs(session, settings)
             session.commit()
-            client = ProviderManager(settings, provider_configs)
             try:
+                # Provider setup commits separately from claiming. Confirm
+                # ownership and pulse before starting any model work.
+                if not publish_heartbeat(session_factory, run_id, worker_id):
+                    logger.info("Skipping run %s before inference: claim is no longer current.", run_id)
+                    continue
+                client = ProviderManager(settings, provider_configs)
                 with maintain_worker_heartbeat(
                     session_factory, run_id, worker_id,
                     interval_seconds=min(30.0, settings.run_stale_after_seconds / 3),

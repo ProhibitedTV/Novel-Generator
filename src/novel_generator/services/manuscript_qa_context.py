@@ -10,6 +10,7 @@ class ManuscriptQaCapsules:
     chapters: list[dict[str, Any]]
     output_chars: int
     mode: str
+    omitted_chapters: int = 0
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -222,4 +223,42 @@ def compile_manuscript_qa_capsules(
         if closing:
             row["final_prose_closing_excerpt"] = closing
         payload.append(row)
-    return ManuscriptQaCapsules(chapters=payload, output_chars=_json_chars(payload), mode="minimal")
+    size = _json_chars(payload)
+    if size <= budget:
+        return ManuscriptQaCapsules(chapters=payload, output_chars=size, mode="minimal")
+
+    # JSON escaping can make a nominal prose window expand past the budget,
+    # especially with dialogue, literal Markdown, or many chapters. Drop
+    # summaries and title text before shortening anyone's closing evidence.
+    identities = [{"chapter_number": row["chapter_number"]} for row in payload]
+    for limit in (100, 70, 45, 24, 12):
+        compact_rows = []
+        for identity, row in zip(identities, payload):
+            closing = _excerpt(row.get("final_prose_closing_excerpt"), limit, tail=True)
+            compact_rows.append({**identity, "final_prose_closing_excerpt": closing} if closing else identity)
+        size = _json_chars(compact_rows)
+        if size <= budget:
+            return ManuscriptQaCapsules(chapters=compact_rows, output_chars=size, mode="minimal")
+
+    size = _json_chars(identities)
+    if size <= budget:
+        return ManuscriptQaCapsules(chapters=identities, output_chars=size, mode="index")
+
+    # Not even every chapter number can fit. Keep an opening prefix and the
+    # final chapter number, and disclose the exact omitted count to QA.
+    prefix = []
+    final = identities[-1]
+    used = 2 + _json_chars(final)
+    for row in identities[:-1]:
+        needed = 1 + _json_chars(row)
+        if used + needed > budget:
+            break
+        prefix.append(row)
+        used += needed
+    kept = [*prefix, final]
+    return ManuscriptQaCapsules(
+        chapters=kept,
+        output_chars=_json_chars(kept),
+        mode="index",
+        omitted_chapters=len(identities) - len(kept),
+    )

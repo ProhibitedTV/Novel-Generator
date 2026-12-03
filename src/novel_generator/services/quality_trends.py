@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 import json
 from statistics import mean
@@ -182,11 +181,19 @@ def compile_quality_trend_audit(chapters: Iterable[Any]) -> QualityTrendAudit:
         for chapter in rows
         if bool(_as_dict(getattr(chapter, "qa_notes", None)).get("revision_required"))
     ]
-    warning_counts = Counter(text for chapter in rows for text in _warning_texts(chapter))
+    # A chapter-level review can copy one warning into several severity
+    # buckets. Count distinct chapters, not the number of saved strings.
+    warning_chapters: dict[str, tuple[str, set[int]]] = {}
+    for chapter in rows:
+        number = int(getattr(chapter, "chapter_number", 0) or 0)
+        for warning in _warning_texts(chapter):
+            _, seen = warning_chapters.setdefault(warning.casefold(), (warning, set()))
+            seen.add(number)
+    ranked_warnings = sorted(warning_chapters.values(), key=lambda entry: len(entry[1]), reverse=True)
     repeated_warnings = [
-        {"warning": warning, "count": count}
-        for warning, count in warning_counts.most_common(8)
-        if count >= 2
+        {"warning": warning, "count": len(chapters), "chapter_numbers": sorted(chapters)[:12]}
+        for warning, chapters in ranked_warnings[:8]
+        if len(chapters) >= 2
     ]
     if repeated_warnings:
         risk_flags.append("One or more QA warnings recur across multiple chapters instead of being retired by revision.")
