@@ -1,0 +1,71 @@
+import pytest
+
+from novel_generator.dependencies import get_session_factory
+from novel_generator.models import RunStatus
+from novel_generator.repositories import get_run
+from novel_generator.services import runner
+from novel_generator.settings import get_settings
+from test_autonomous_editorial import make_run
+
+
+class StopPoll(Exception):
+    pass
+
+
+@pytest.mark.parametrize("transition", ["same_owner", "replacement", "canceled"])
+def test_worker_checks_the_claim_is_current_before_inference(configured_environment, monkeypatch, transition):
+    factory = get_session_factory()
+    with factory() as session:
+        run = make_run(session)
+        run.status = RunStatus.QUEUED
+        run_id = run.id
+        original = [chapter.content for chapter in run.chapters]
+        session.commit()
+    real_claim = runner.claim_next_queued_run
+    polls = []
+    providers = []
+    started = []
+
+    def claim_once(session, worker_id):
+        if polls:
+            raise StopPoll()
+        polls.append(worker_id)
+        return real_claim(session, worker_id=worker_id)
+
+    def provider_configs(session, settings):
+        if transition != "same_owner":
+            with factory() as other:
+                run = get_run(other, run_id)
+                assert run.status == RunStatus.RUNNING and run.worker_id == polls[0]
+                run.worker_id = "replacement-worker" if transition == "replacement" else None
+                if transition == "canceled":
+                    run.status = RunStatus.CANCELED
+                other.commit()
+        return {}
+
+    def fake_provider(settings, configs):
+        providers.append(configs)
+        return object()
+
+    def fake_process(session, run, settings, client):
+        started.append(run.id)
+
+    monkeypatch.setattr(runner, "build_session_factory", lambda settings: factory)
+    monkeypatch.setattr(runner, "install_generation_runtime", lambda: 0)
+    monkeypatch.setattr(runner, "claim_next_queued_run", claim_once)
+    monkeypatch.setattr(runner, "ensure_provider_configs", provider_configs)
+    monkeypatch.setattr(runner, "ProviderManager", fake_provider)
+    monkeypatch.setattr(runner, "process_run_safe", fake_process)
+
+    with pytest.raises(StopPoll):
+        runner.run_worker_loop(get_settings())
+
+    assert started == ([run_id] if transition == "same_owner" else [])
+    assert len(providers) == (1 if transition == "same_owner" else 0)
+    with factory() as session:
+        run = get_run(session, run_id)
+        assert [chapter.content for chapter in run.chapters] == original
+        if transition == "replacement":
+            assert run.worker_id == "replacement-worker"
+        if transition == "canceled":
+            assert run.status == RunStatus.CANCELED

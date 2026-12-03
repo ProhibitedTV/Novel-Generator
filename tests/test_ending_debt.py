@@ -102,3 +102,41 @@ def test_qa_runner_persists_ending_note_and_central_debt_warning() -> None:
     assert any("ending-debt audit found" in note.lower() for note in report.ending_coherence_notes)
     assert any("story-bible ending promise" in warning for warning in report.warnings)
     assert markdown.startswith("rendered:Deterministic ending-debt audit")
+
+
+def test_missing_or_partial_ledger_cannot_certify_a_clear_checkpoint() -> None:
+    for ledger in (None, {}, {"open_threads": []}, {"open_threads": "not a list"}):
+        run = _run(debt=False)
+        run.continuity_ledger = ledger
+        audit = compile_ending_debt_audit(run)
+        meta = audit.payload["_ending_debt_audit"]
+        assert meta["status"] == "checkpoint_unavailable"
+        assert "open_promises_by_name" in meta["missing_or_invalid_fields"]
+        assert "could not verify" in ending_debt_note(audit)
+        assert audit.payload["final_chapter"]["chapter_number"] == 32
+
+
+def test_known_live_debt_survives_a_partially_invalid_ledger() -> None:
+    run = _run(debt=True)
+    run.continuity_ledger["trust_fractures"] = ["invalid"]
+    audit = compile_ending_debt_audit(run)
+    meta = audit.payload["_ending_debt_audit"]
+    assert meta["status"] == "requires_editorial_review"
+    assert meta["active_live_items"] == 2
+    assert meta["missing_or_invalid_fields"] == ["trust_fractures"]
+    assert audit.payload["central_ending_debt_candidates"]
+    assert "incomplete" in ending_debt_note(audit)
+
+
+def test_qa_runner_persists_the_missing_checkpoint_as_an_evidence_gap() -> None:
+    run = _run(debt=False)
+    run.continuity_ledger = None
+
+    def runner(session, run, chapters, client):
+        return ManuscriptQaReport(), "old markdown"
+
+    wrapped = _wrap_manuscript_qa_runner(runner, render_report=lambda report: " ".join(report.ending_coherence_notes))
+    report, rendered = wrapped(object(), run, run.chapters, object())
+
+    assert any("could not verify" in note for note in report.ending_coherence_notes)
+    assert "no remaining live continuity items" not in rendered

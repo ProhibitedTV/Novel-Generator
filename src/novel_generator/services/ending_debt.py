@@ -106,24 +106,33 @@ def compile_ending_debt_audit(run: Any, chapters: Iterable[Any] | None = None) -
         key=lambda chapter: int(getattr(chapter, "chapter_number", 0) or 0),
     )
     ending_promise = _ending_promise(bible)
-    open_threads = [_clip(item) for item in list(ledger.get("open_threads") or []) if str(item).strip()]
+    missing_or_invalid: list[str] = []
+
+    def debt_field(name: str, expected_type: type[list] | type[dict]) -> Any:
+        value = ledger.get(name)
+        if isinstance(value, expected_type):
+            return value
+        missing_or_invalid.append(name)
+        return expected_type()
+
+    open_threads = [_clip(item) for item in debt_field("open_threads", list) if str(item).strip()]
     open_promises = {
         str(key): _clip(value)
-        for key, value in dict(ledger.get("open_promises_by_name") or {}).items()
+        for key, value in debt_field("open_promises_by_name", dict).items()
         if str(key).strip() or str(value).strip()
     }
-    trust = {str(key): _clip(value) for key, value in dict(ledger.get("trust_fractures") or {}).items() if str(value).strip()}
+    trust = {str(key): _clip(value) for key, value in debt_field("trust_fractures", dict).items() if str(value).strip()}
     emotional = {
         str(key): _clip(value)
-        for key, value in dict(ledger.get("emotional_open_loops") or {}).items()
+        for key, value in debt_field("emotional_open_loops", dict).items()
         if str(value).strip()
     }
     memory_damage = {
         str(key): _clip(value)
-        for key, value in dict(ledger.get("memory_damage") or {}).items()
+        for key, value in debt_field("memory_damage", dict).items()
         if str(value).strip()
     }
-    civilian = [_clip(item) for item in list(ledger.get("civilian_pressure_points") or []) if str(item).strip()]
+    civilian = [_clip(item) for item in debt_field("civilian_pressure_points", list) if str(item).strip()]
     central = _rank_central_candidates(ending_promise, open_threads, open_promises)
 
     final_chapter: dict[str, Any] = {}
@@ -148,11 +157,18 @@ def compile_ending_debt_audit(run: Any, chapters: Iterable[Any] | None = None) -
         + len(memory_damage)
         + len(civilian)
     )
+    if active_count:
+        status = "requires_editorial_review"
+    elif missing_or_invalid:
+        status = "checkpoint_unavailable"
+    else:
+        status = "checkpoint_clear"
     payload: dict[str, Any] = {
         "_ending_debt_audit": {
             "active_live_items": active_count,
             "central_candidate_count": len(central),
-            "status": "checkpoint_clear" if active_count == 0 else "requires_editorial_review",
+            "status": status,
+            "missing_or_invalid_fields": missing_or_invalid,
             "note": (
                 "Live continuity state remaining at the end checkpoint. Remaining items are not automatically defects; "
                 "final QA must distinguish intentional aftermath/sequel residue from abandoned central promises."
@@ -185,10 +201,13 @@ def ending_debt_note(audit: EndingDebtAudit) -> str:
     meta = _as_dict(payload.get("_ending_debt_audit"))
     count = int(meta.get("active_live_items", 0) or 0)
     central = int(meta.get("central_candidate_count", 0) or 0)
+    if not meta or meta.get("status") == "checkpoint_unavailable":
+        return "Deterministic ending-debt audit could not verify a clear checkpoint because saved continuity data was missing or incomplete."
     if count <= 0:
         return "Deterministic ending-debt audit found no remaining live continuity items at the final checkpoint."
     return (
         f"Deterministic ending-debt audit found {count} live continuity item(s) at the final checkpoint"
         + (f", including {central} candidate(s) overlapping the story-bible ending promise" if central else "")
+        + (". Saved continuity data is incomplete" if meta.get("missing_or_invalid_fields") else "")
         + ". Confirm each is intentional aftermath/sequel residue or repair it if it represents abandoned central story debt."
     )

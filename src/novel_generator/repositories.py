@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from .models import (
@@ -461,23 +461,40 @@ def create_chapters_from_outline(session: Session, run: GenerationRun) -> list[C
 
 
 def claim_next_queued_run(session: Session, worker_id: str | None = None) -> GenerationRun | None:
-    stmt = (
-        select(GenerationRun)
-        .where(GenerationRun.status == RunStatus.QUEUED, GenerationRun.cancel_requested.is_(False))
-        .where(GenerationRun.current_step != "provider_wait")
-        .order_by(GenerationRun.created_at.asc())
+    eligible = (
+        GenerationRun.status == RunStatus.QUEUED,
+        GenerationRun.cancel_requested.is_(False),
+        GenerationRun.current_step != "provider_wait",
+    )
+    run_id = session.scalar(
+        select(GenerationRun.id).where(*eligible)
+        .order_by(GenerationRun.created_at.asc(), GenerationRun.id.asc())
         .limit(1)
     )
-    run = session.scalar(stmt)
-    if run is None:
+    if run_id is None:
         return None
-    run.status = RunStatus.RUNNING
-    run.current_step = "starting"
-    run.started_at = run.started_at or datetime.utcnow()
-    run.worker_id = worker_id
-    run.last_heartbeat_at = datetime.utcnow()
-    run.error_message = None
-    session.flush()
+
+    # Selection doesn't reserve the row. A competing worker or user
+    # cancellation can win before the update; only the winner may start it.
+    now = datetime.utcnow()
+    claimed = session.execute(
+        update(GenerationRun)
+        .where(GenerationRun.id == run_id, *eligible)
+        .values(
+            status=RunStatus.RUNNING,
+            current_step="starting",
+            started_at=func.coalesce(GenerationRun.started_at, now),
+            worker_id=worker_id,
+            last_heartbeat_at=now,
+            error_message=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        return None
+    run = session.get(GenerationRun, run_id, populate_existing=True)
+    if run is None:
+        raise RuntimeError("Claimed run disappeared before writing its start event.")
     record_event(session, run, "run_started", {"message": "Worker claimed the run."})
     return run
 
@@ -516,8 +533,28 @@ def recover_running_runs(
         stmt = stmt.where(
             (GenerationRun.last_heartbeat_at.is_(None)) | (GenerationRun.last_heartbeat_at < cutoff)
         )
-    runs = list(session.scalars(stmt))
+    runs = list(session.scalars(stmt.order_by(GenerationRun.id)))
+    recovered = 0
     for run in runs:
+        # Fence the candidate before touching stage telemetry. The selection
+        # can race a heartbeat, cancellation or another worker's transition.
+        # A matching UPDATE locks the row through this transaction on both
+        # SQLite and PostgreSQL without modifying its progress timestamp.
+        claimed = session.execute(
+            GenerationRun.__table__.update()
+            .where(
+                GenerationRun.id == run.id,
+                GenerationRun.status == RunStatus.RUNNING,
+                GenerationRun.worker_id == run.worker_id,
+                GenerationRun.last_heartbeat_at == run.last_heartbeat_at,
+                GenerationRun.cancel_requested == run.cancel_requested,
+                GenerationRun.updated_at == run.updated_at,
+            )
+            .values(updated_at=GenerationRun.updated_at)
+        )
+        if claimed.rowcount != 1:
+            continue
+        recovered += 1
         # Only runs whose ownership is being recovered may have their calls closed.
         # A dead worker cannot finish these rows, and leaving them running makes
         # historical calls indistinguishable from the new owner's actual work.
@@ -565,4 +602,4 @@ def recover_running_runs(
                 "interrupted_stage_attempts": len(interrupted),
             },
         )
-    return len(runs)
+    return recovered
