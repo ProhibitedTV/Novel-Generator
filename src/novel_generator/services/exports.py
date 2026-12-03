@@ -411,13 +411,18 @@ def export_publication_artifact(
     )
 
 
+def _title_line(value: str) -> str:
+    """Keep metadata in one heading without changing stored text or prose."""
+    return " ".join(line for part in value.splitlines() if (line := part.strip()))
+
+
 def render_markdown(project: Project, chapters: list[ChapterDraft]) -> str:
-    lines = [f"# {project.title}", ""]
+    lines = [f"# {_title_line(project.title)}", ""]
     for chapter in chapters:
         content = _chapter_prose(chapter)
         lines.extend(
             [
-                f"## Chapter {chapter.chapter_number}: {chapter.title}",
+                f"## Chapter {chapter.chapter_number}: {_title_line(chapter.title)}",
                 "",
                 content,
                 "",
@@ -431,10 +436,10 @@ def render_docx(project: Project, chapters: list[ChapterDraft], destination: Pat
     for style_name in ("Title", "Heading 1"):
         # Inherit reader/default text color instead of Word's blue accent theme.
         document.styles[style_name].font.color.rgb = None
-    document.add_heading(project.title, level=0)
+    document.add_heading(_title_line(project.title), level=0)
     for chapter in chapters:
         content = _chapter_prose(chapter)
-        heading = document.add_heading(f"Chapter {chapter.chapter_number}: {chapter.title}", level=1)
+        heading = document.add_heading(f"Chapter {chapter.chapter_number}: {_title_line(chapter.title)}", level=1)
         heading.paragraph_format.page_break_before = True
         add_manuscript_content(document, content)
     document.save(destination)
@@ -448,7 +453,7 @@ def render_publication_markdown(
     include_ai_disclosure: bool = False,
     front_matter: PublicationFrontMatter | None = None,
 ) -> str:
-    lines: list[str] = [f"# {project.title}", ""]
+    lines: list[str] = [f"# {_title_line(project.title)}", ""]
     if profile.include_front_matter:
         if front_matter is None:
             raise ValueError("Publication front matter is required for publication exports.")
@@ -456,7 +461,7 @@ def render_publication_markdown(
     for chapter in chapters:
         lines.extend(
             [
-                f"## Chapter {chapter.chapter_number}: {chapter.title}",
+                f"## Chapter {chapter.chapter_number}: {_title_line(chapter.title)}",
                 "",
                 _chapter_prose(chapter),
                 "",
@@ -487,7 +492,7 @@ def render_publication_docx(
         heading = document.add_paragraph()
         heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         heading.style = document.styles["Heading 1"]
-        heading.add_run(f"Chapter {chapter.chapter_number}: {chapter.title}")
+        heading.add_run(f"Chapter {chapter.chapter_number}: {_title_line(chapter.title)}")
         add_manuscript_content(document, _chapter_prose(chapter))
     document.save(destination)
 
@@ -528,7 +533,7 @@ def _add_title_page(document: Document, project: Project, front_matter: Publicat
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     title.paragraph_format.space_before = Pt(180)
     title.paragraph_format.first_line_indent = None
-    title_run = title.add_run(project.title)
+    title_run = title.add_run(_title_line(project.title))
     title_run.bold = True
     title_run.font.size = Pt(20)
 
@@ -546,7 +551,7 @@ def _add_front_matter(
     include_ai_disclosure: bool,
 ) -> None:
     copyright_lines = [
-        f"{project.title}",
+        f"{_title_line(project.title)}",
         f"Copyright (c) {front_matter.copyright_year} {front_matter.author_name}. All rights reserved.",
         f"Publisher: {front_matter.publisher}",
     ]
@@ -588,7 +593,7 @@ def _front_matter_markdown(
     lines = [
         "## Copyright",
         "",
-        f"{project.title}",
+        f"{_title_line(project.title)}",
         "",
         f"Copyright (c) {front_matter.copyright_year} {front_matter.author_name}. All rights reserved.",
         "",
