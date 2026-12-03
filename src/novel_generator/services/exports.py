@@ -8,6 +8,7 @@ import tempfile
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.shared import Inches, Pt
 
 from ..models import Artifact, ChapterDraft, GenerationRun, Project
@@ -156,6 +157,18 @@ def export_profile(profile_id: str) -> ExportProfile:
         raise ValueError("Choose a supported export profile.") from exc
 
 
+def _valid_isbn(value: str) -> bool:
+    digits = value.replace("-", "").replace(" ", "").upper()
+    if re.fullmatch(r"[0-9]{9}[0-9X]", digits):
+        weighted = sum((10 - index) * (10 if digit == "X" else int(digit))
+                       for index, digit in enumerate(digits))
+        return weighted % 11 == 0
+    if re.fullmatch(r"(?:978|979)[0-9]{10}", digits):
+        return sum(int(digit) * (1 if index % 2 == 0 else 3)
+                   for index, digit in enumerate(digits)) % 10 == 0
+    return False
+
+
 def _normalize_front_matter(front_matter: PublicationFrontMatter | dict[str, str] | None) -> PublicationFrontMatter:
     if front_matter is None:
         raise ValueError("Publication front matter is required for publication exports.")
@@ -200,6 +213,8 @@ def _normalize_front_matter(front_matter: PublicationFrontMatter | dict[str, str
             + ", ".join(placeholder_values.keys())
             + "."
         )
+    if payload.isbn and not _valid_isbn(payload.isbn):
+        raise ValueError("Publication front matter needs a valid ISBN-10 or ISBN-13, or leave ISBN blank.")
     return payload
 
 
@@ -236,11 +251,18 @@ def export_run_artifacts(
 
     markdown_name = "manuscript.md"
     markdown_path = run_dir / markdown_name
-    _atomic_text(markdown_path, render_markdown(project, chapters))
-
     docx_name = "manuscript.docx"
     docx_path = run_dir / docx_name
-    _atomic_write(docx_path, lambda temporary: render_docx(project, chapters, temporary))
+
+    # Finish both renders before replacing either downloadable manuscript.
+    # A failed DOCX render must not expose Markdown from a different edition.
+    # Promotion remains atomic per file, not a cross-file power-loss guarantee.
+    with tempfile.TemporaryDirectory(prefix=".manuscript-", dir=run_dir) as directory:
+        staged = Path(directory)
+        _atomic_text(staged / markdown_name, render_markdown(project, chapters))
+        _atomic_write(staged / docx_name, lambda temporary: render_docx(project, chapters, temporary))
+        os.replace(staged / markdown_name, markdown_path)
+        os.replace(staged / docx_name, docx_path)
 
     artifacts = [
         Artifact(
@@ -307,6 +329,15 @@ def export_run_artifacts(
     return artifacts
 
 
+def _lf(text: str) -> str:
+    """Use one line-ending convention before parsing or writing manuscript text."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _chapter_prose(chapter: ChapterDraft) -> str:
+    return sanitize_chapter_content(_lf(chapter.content or ""))
+
+
 def require_complete_manuscript(run: GenerationRun, chapters: list[ChapterDraft]) -> None:
     """Reject incomplete or misordered source before writing a finished book."""
     expected = list(range(1, run.requested_chapters + 1))
@@ -319,7 +350,7 @@ def require_complete_manuscript(run: GenerationRun, chapters: list[ChapterDraft]
     empty = [
         chapter.chapter_number
         for chapter in chapters
-        if not sanitize_chapter_content(chapter.content or "")
+        if not _chapter_prose(chapter)
     ]
     if empty:
         raise ValueError(
@@ -383,7 +414,7 @@ def export_publication_artifact(
 def render_markdown(project: Project, chapters: list[ChapterDraft]) -> str:
     lines = [f"# {project.title}", ""]
     for chapter in chapters:
-        content = sanitize_chapter_content(chapter.content or "")
+        content = _chapter_prose(chapter)
         lines.extend(
             [
                 f"## Chapter {chapter.chapter_number}: {chapter.title}",
@@ -392,7 +423,7 @@ def render_markdown(project: Project, chapters: list[ChapterDraft]) -> str:
                 "",
             ]
         )
-    return "\n".join(lines).strip() + "\n"
+    return _lf("\n".join(lines)).strip() + "\n"
 
 
 def render_docx(project: Project, chapters: list[ChapterDraft], destination: Path) -> None:
@@ -402,7 +433,7 @@ def render_docx(project: Project, chapters: list[ChapterDraft], destination: Pat
         document.styles[style_name].font.color.rgb = None
     document.add_heading(project.title, level=0)
     for chapter in chapters:
-        content = sanitize_chapter_content(chapter.content or "")
+        content = _chapter_prose(chapter)
         heading = document.add_heading(f"Chapter {chapter.chapter_number}: {chapter.title}", level=1)
         heading.paragraph_format.page_break_before = True
         add_manuscript_content(document, content)
@@ -427,11 +458,11 @@ def render_publication_markdown(
             [
                 f"## Chapter {chapter.chapter_number}: {chapter.title}",
                 "",
-                sanitize_chapter_content(chapter.content or ""),
+                _chapter_prose(chapter),
                 "",
             ]
         )
-    return "\n".join(line.rstrip() for line in lines).strip() + "\n"
+    return _lf("\n".join(line.rstrip() for line in lines)).strip() + "\n"
 
 
 def render_publication_docx(
@@ -457,7 +488,7 @@ def render_publication_docx(
         heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         heading.style = document.styles["Heading 1"]
         heading.add_run(f"Chapter {chapter.chapter_number}: {chapter.title}")
-        add_manuscript_content(document, sanitize_chapter_content(chapter.content or ""))
+        add_manuscript_content(document, _chapter_prose(chapter))
     document.save(destination)
 
 
@@ -466,6 +497,11 @@ def _configure_publication_document(document: Document, profile: ExportProfile) 
     if profile.page_width_inches and profile.page_height_inches:
         section.page_width = Inches(profile.page_width_inches)
         section.page_height = Inches(profile.page_height_inches)
+        # Word treats left/right as inside/outside only with mirrored facing
+        # pages. The blank Word template's next settings are proof/tab stops.
+        document.settings.element.insert_element_before(
+            OxmlElement("w:mirrorMargins"), "w:proofState", "w:defaultTabStop",
+        )
     section.top_margin = Inches(profile.top_margin_inches)
     section.bottom_margin = Inches(profile.bottom_margin_inches)
     section.left_margin = Inches(profile.inner_margin_inches)
