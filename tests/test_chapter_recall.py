@@ -128,3 +128,39 @@ def test_recall_excerpts_are_bounded_exact_and_do_not_evict_base_rows():
         for excerpt in row.get("actual_source_excerpts", []):
             assert excerpt["excerpt"] == source[:600]
             assert excerpt["truncated"] is True
+
+
+def test_long_range_recall_keeps_completed_prose_only_chapters_not_partial_drafts() -> None:
+    from novel_generator.models import ChapterStatus
+
+    evidence = "Iris burned the original orchard deed in the stove."
+    rows = [
+        _chapter(number, f"Unrelated incident {number}.", f"Consequence {number}.")
+        for number in range(1, 65)
+    ]
+    for number, status in [
+        (4, ChapterStatus.COMPLETED),
+        (54, ChapterStatus.PENDING),
+        (55, ChapterStatus.FAILED),
+        (56, None),
+        (64, ChapterStatus.COMPLETED),
+    ]:
+        row = rows[number - 1]
+        row.summary = ""
+        row.outline_summary = ""
+        row.continuity_update = {}
+        row.status = status
+        row.content = "The wind rose.\n\n" + evidence
+
+    packet = compile_chapter_recall(
+        SimpleNamespace(chapters=rows), 64, focus="Find the original orchard deed",
+        max_chars=3000, recent_chapters=2, relevant_chapters=4,
+    )
+
+    assert packet.output_chars <= 3000
+    callbacks = [item for item in packet.payload["chapters"] if item["selection"] == "relevant_callback"]
+    assert [item["chapter_number"] for item in callbacks] == [4]
+    assert callbacks[0]["actual_source_excerpts"] == [{
+        "paragraph_number": 2, "excerpt": evidence, "truncated": False,
+    }]
+    assert {row["chapter_number"] for row in packet.payload["chapters"]} == {4, 62, 63}
