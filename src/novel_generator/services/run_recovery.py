@@ -124,9 +124,10 @@ def release_provider_retries(session, *, now=None):
             due = datetime.fromisoformat(event.payload["retry_at"])
             if due.tzinfo is not None:
                 due = due.astimezone(timezone.utc).replace(tzinfo=None)
-            if not isinstance(event.payload.get("attempt"), int):
-                raise ValueError("Missing retry attempt number")
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            attempt = event.payload.get("attempt")
+            if type(attempt) is not int or attempt < 1:
+                raise ValueError("Retry attempt number must be a positive integer")
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:
             # A malformed persisted schedule cannot safely auto-resume. Fail
             # this run with diagnostics instead of crashing the entire worker.
             message = f"Provider retry schedule is invalid: {exc}. Resume the saved run to retry."
@@ -147,7 +148,7 @@ def release_provider_retries(session, *, now=None):
             continue
         record_event(session, run, "provider_retry_ready", {
             "message": "Provider cooldown ended; resuming automatically from saved work.",
-            "attempt": event.payload["attempt"],
+            "attempt": attempt,
         })
         count += 1
     session.flush()
