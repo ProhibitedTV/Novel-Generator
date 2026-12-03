@@ -3,7 +3,9 @@ from __future__ import annotations
 import functools
 import inspect
 import re
-from typing import Any, Callable
+from collections import Counter
+from itertools import islice
+from typing import Any, Callable, Iterable
 
 from .editorial import ABSTRACT_ENDING_PATTERNS, META_LANGUAGE_PATTERNS
 from .ending_debt import compile_ending_debt_audit
@@ -22,8 +24,13 @@ _INTENTIONAL_CLOSURE_MARKERS = (
     "transformed into aftermath",
 )
 _NEGATION_RE = re.compile(r"\b(?:not|never|isn't|wasn't|isnt|wasnt|without)\b", re.IGNORECASE)
-_CHAPTER_HEADING_RE = re.compile(r"^\s*(?:#{1,6}\s*)?chapter\s+\d+\b", re.IGNORECASE)
-_MARKDOWN_FENCE_RE = re.compile(r"^\s*```", re.MULTILINE)
+# Keep the historical first-line plain-heading check, but only treat explicit
+# Markdown syntax as a heading later in the prose.
+_CHAPTER_HEADING_RE = re.compile(
+    r"(?:\A\s*(?:#{1,6}[ \t]*)?|^[ \t]{0,3}#{1,6}[ \t]+)chapter[ \t]+\d+\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_MARKDOWN_FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)", re.MULTILINE)
 _CLASSIFICATION_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_\-']{2,}")
 _CLASSIFICATION_STOP = {
     "about",
@@ -157,11 +164,50 @@ def _new_final_edit_semantic_regressions(before: str, after: str) -> list[str]:
     if introduced_abstract:
         reasons.append("final edit introduced a new abstract/outline-summary ending pattern")
 
-    if _CHAPTER_HEADING_RE.search(after) and not _CHAPTER_HEADING_RE.search(before):
+    if len(_CHAPTER_HEADING_RE.findall(after)) > len(_CHAPTER_HEADING_RE.findall(before)):
         reasons.append("final edit introduced a chapter heading despite prose-only instructions")
-    if _MARKDOWN_FENCE_RE.search(after) and not _MARKDOWN_FENCE_RE.search(before):
+    if len(_MARKDOWN_FENCE_RE.findall(after)) > len(_MARKDOWN_FENCE_RE.findall(before)):
         reasons.append("final edit introduced a markdown fence into manuscript prose")
     return reasons
+
+
+def _chapter_coverage_blockers(run: Any, chapters: list[Any]) -> list[str]:
+    """Check chapter identity and saved prose independently of the word budget."""
+    counts = Counter(int(getattr(chapter, "chapter_number", 0) or 0) for chapter in chapters)
+    try:
+        requested = int(getattr(run, "requested_chapters", 0) or 0)
+    except (TypeError, ValueError):
+        requested = 0
+
+    blockers: list[str] = []
+
+    def add(prefix: str, numbers: Iterable[int], *, count: int | None = None) -> None:
+        first = list(islice(numbers, 13))
+        if first:
+            suffix = ""
+            if len(first) > 12:
+                suffix = f" (and {count - 12} more)" if count is not None else " (and more)"
+            blockers.append(f"{prefix}: " + ", ".join(map(str, first[:12])) + suffix + ".")
+
+    add("Duplicate chapter number(s)", (number for number, count in counts.items() if count > 1))
+    if requested > 0:
+        valid_count = sum(1 <= number <= requested for number in counts)
+        if valid_count < requested:
+            add(
+                "Missing requested chapter(s)",
+                (number for number in range(1, requested + 1) if number not in counts),
+                count=requested - valid_count,
+            )
+        add(f"Chapter number(s) outside the requested range 1–{requested}",
+            (number for number in counts if not 1 <= number <= requested))
+
+    blank = sorted({
+        int(getattr(chapter, "chapter_number", 0) or 0)
+        for chapter in chapters
+        if not str(getattr(chapter, "content", "") or "").strip()
+    })
+    add("Chapter(s) without manuscript prose", blank)
+    return blockers
 
 
 def compile_publication_blockers(run: Any, qa_report: Any) -> list[str]:
@@ -172,9 +218,9 @@ def compile_publication_blockers(run: Any, qa_report: Any) -> list[str]:
     """
 
     chapters = _chapters(run)
-    blockers: list[str] = []
     if not chapters:
         return ["No completed chapters were available to the publication-readiness guard."]
+    blockers = _chapter_coverage_blockers(run, chapters)
 
     total_words = sum(_word_count(chapter) for chapter in chapters)
     try:
