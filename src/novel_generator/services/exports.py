@@ -236,11 +236,18 @@ def export_run_artifacts(
 
     markdown_name = "manuscript.md"
     markdown_path = run_dir / markdown_name
-    _atomic_text(markdown_path, render_markdown(project, chapters))
-
     docx_name = "manuscript.docx"
     docx_path = run_dir / docx_name
-    _atomic_write(docx_path, lambda temporary: render_docx(project, chapters, temporary))
+
+    # Finish both renders before replacing either downloadable manuscript.
+    # A failed DOCX render must not expose Markdown from a different edition.
+    # Promotion remains atomic per file, not a cross-file power-loss guarantee.
+    with tempfile.TemporaryDirectory(prefix=".manuscript-", dir=run_dir) as directory:
+        staged = Path(directory)
+        _atomic_text(staged / markdown_name, render_markdown(project, chapters))
+        _atomic_write(staged / docx_name, lambda temporary: render_docx(project, chapters, temporary))
+        os.replace(staged / markdown_name, markdown_path)
+        os.replace(staged / docx_name, docx_path)
 
     artifacts = [
         Artifact(
