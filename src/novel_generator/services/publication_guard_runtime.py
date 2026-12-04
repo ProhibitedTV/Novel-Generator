@@ -24,6 +24,12 @@ _INTENTIONAL_CLOSURE_MARKERS = (
     "transformed into aftermath",
 )
 _NEGATION_RE = re.compile(r"\b(?:not|never|isn't|wasn't|isnt|wasnt|without)\b", re.IGNORECASE)
+_UNCERTAIN_CLOSURE_RE = re.compile(
+    r"\b(?:whether|unclear|uncertain|doubt|unknown|unconfirmed|unverified|possibly|maybe|might|could|may|"
+    r"appears?|seems?|needs?\s+(?:review|verification)|not\s+established)\b",
+    re.IGNORECASE,
+)
+_CLOSURE_CLAUSES_RE = re.compile(r"[^.!?;]+(?:[.!?;]+|$)")
 # Keep the historical first-line plain-heading check, but only treat explicit
 # Markdown syntax as a heading later in the prose.
 _CHAPTER_HEADING_RE = re.compile(
@@ -84,7 +90,7 @@ def _chapters(run: Any) -> list[Any]:
 
 def _positive_classification_note(note: str) -> bool:
     lowered = " ".join(str(note or "").lower().split())
-    if not lowered:
+    if not lowered or "?" in lowered or _UNCERTAIN_CLOSURE_RE.search(lowered):
         return False
     for marker in _INTENTIONAL_CLOSURE_MARKERS:
         start = lowered.find(marker)
@@ -109,10 +115,13 @@ def _unclassified_central_debt(debt: dict[str, Any], qa_report: Any) -> list[dic
 
     raw_candidates = debt.get("central_ending_debt_candidates", []) if isinstance(debt, dict) else []
     candidates = [item for item in raw_candidates if isinstance(item, dict)]
+    # A candidate must overlap the part of the note that actually makes a
+    # positive classification, not an adjacent question about another arc.
     positive_notes = [
-        " ".join(str(note or "").split())
+        clause
         for note in list(getattr(qa_report, "ending_coherence_notes", None) or [])
-        if _positive_classification_note(str(note or ""))
+        for clause in _CLOSURE_CLAUSES_RE.findall(" ".join(str(note or "").split()))
+        if _positive_classification_note(clause)
     ]
     if not candidates:
         return []

@@ -125,6 +125,17 @@ def test_publication_blockers_allow_each_central_candidate_when_each_is_classifi
     assert not any("ending promise" in blocker for blocker in blockers)
 
 
+def test_uncertain_closure_notes_keep_the_ending_blocker() -> None:
+    for note in (
+        "Whether the Iris/Tarin trust fracture is intentional aftermath is still unclear.",
+        "The Iris/Tarin trust fracture is intentional aftermath?",
+        "I doubt the Iris/Tarin trust fracture is intentional aftermath.",
+        "The Iris/Tarin trust fracture is mentioned here; the lost crown was resolved on page.",
+    ):
+        qa = ManuscriptQaReport(ending_coherence_notes=[note])
+        assert any("ending promise" in item for item in compile_publication_blockers(_run(), qa)), note
+
+
 def test_publication_blockers_detect_material_whole_book_length_miss() -> None:
     run = _run(words_each=1500, target=10_000)
     run.continuity_ledger = {
