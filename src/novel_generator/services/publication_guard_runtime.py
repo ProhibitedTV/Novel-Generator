@@ -446,6 +446,8 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
             }
         )
 
+        if record_completion and session is not None:
+            completion_recorder(session, run, updated)
         recorder = getattr(pipeline_module, "record_event", None)
         if callable(recorder) and session is not None:
             recorder(
@@ -460,8 +462,6 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
                     "threshold": threshold,
                 },
             )
-        if record_completion and session is not None:
-            completion_recorder(session, run, updated)
         if session is not None and (callable(recorder) or record_completion):
             session.commit()
         return updated

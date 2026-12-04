@@ -396,10 +396,10 @@ def test_actual_readiness_gate_emits_only_the_final_label_and_score(monkeypatch)
         gate = _wrap_readiness_gate(pipeline._apply_publication_readiness_gate, pipeline_module=pipeline)
         session = _Session()
         result = gate(session, run, ManuscriptQaReport(ending_coherence_notes=notes))
-        expected_events = (["publication_readiness_guard_applied", "publication_readiness_completed"]
+        expected_events = (["publication_readiness_completed", "publication_readiness_guard_applied"]
                            if disputed else ["publication_readiness_completed"])
         assert [name for name, _ in events] == expected_events
-        complete = events[-1][1]
+        complete = next(payload for name, payload in events if name == "publication_readiness_completed")
         assert complete["label"] == result.publication_readiness_label == expected_label
         assert complete["publication_readiness_score"] == result.publication_readiness_scores["publication_readiness"] == expected_score
         assert session.commits == 1
