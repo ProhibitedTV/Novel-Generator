@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from novel_generator.services.context_runtime import _rewrite_manuscript_chapters
+from novel_generator.services.context_runtime import _rewrite_manuscript_chapters, _wrap_developmental_rewrite
 from novel_generator.services.manuscript_context import compile_manuscript_capsules
 
 
@@ -113,3 +113,27 @@ def test_developmental_prompt_reports_missing_chapters_when_index_cannot_fit():
     rewritten = _rewrite_manuscript_chapters(messages, chapters, max_chars=30_000)
     assert f"{packet.omitted_chapters} chapter records were omitted" in rewritten[0]["content"]
     assert "do not infer those chapters were reviewed" in rewritten[0]["content"]
+
+
+
+def test_wrapped_developmental_builder_discloses_missing_chapter_level_evidence():
+    from novel_generator.services.prompts import build_developmental_rewrite_messages
+
+    builder = _wrap_developmental_rewrite(build_developmental_rewrite_messages, max_chars=30_000)
+    chapters = _chapters(256)
+    packet = compile_manuscript_capsules(chapters, max_chars=30_000)
+    assert packet.mode == "minimal"
+    messages = builder(
+        project=SimpleNamespace(title="Synthetic full-length novel"),
+        story_bible={},
+        continuity_ledger={},
+        qa_report=SimpleNamespace(model_dump=lambda: {"summary": "Separate QA report"}),
+        chapters=chapters,
+    )
+
+    content = messages[-1]["content"]
+    assert "Chapter excerpts and per-chapter QA notes are absent." in content
+    assert "Separate QA report" in content
+    assert "Opening scene material for chapter" not in content
+    assert "Return a JSON object with exactly these keys:" in content
+    assert '"chapter_number":256' in content

@@ -142,8 +142,18 @@ def _rewrite_manuscript_chapters(
     packet = compile_manuscript_capsules(chapters or [], max_chars=max_chars)
     compact_json = json.dumps(packet.chapters, ensure_ascii=False, separators=(",", ":"))
     description = "Manuscript chapter capsules (summaries, QA signals and selected excerpts; NOT full chapter prose):"
-    if packet.mode == "index":
-        description = "Manuscript chapter index (chapter numbers only; NOT full chapter prose):"
+    if packet.mode == "minimal":
+        description = (
+            "Minimal manuscript chapter capsules (summary-level evidence; NOT full chapter prose): "
+            "Chapter excerpts and per-chapter QA notes are absent. Do not treat the absence "
+            "of an excerpt or QA note as evidence of a defect."
+        )
+    elif packet.mode == "index":
+        description = (
+            "Manuscript chapter index (chapter numbers only; NOT full chapter prose): "
+            "Chapter numbers establish coverage only, not what happened in a chapter. "
+            "Do not recommend a structural change from the index alone."
+        )
     if packet.omitted_chapters:
         description += (
             f" {packet.omitted_chapters} chapter records were omitted to fit the budget; "
