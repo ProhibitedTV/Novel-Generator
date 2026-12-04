@@ -136,6 +136,25 @@ def test_uncertain_closure_notes_keep_the_ending_blocker() -> None:
         assert any("ending promise" in item for item in compile_publication_blockers(_run(), qa)), note
 
 
+def test_planned_or_conditional_closure_does_not_clear_publication_readiness() -> None:
+    for note in (
+        "If Iris leaves the city, the Iris/Tarin trust fracture is intentional aftermath.",
+        "The Iris/Tarin trust fracture should be classified as intentional aftermath.",
+        "The Iris/Tarin trust fracture would be resolved on page in the next draft.",
+        "The proposed classification of the Iris/Tarin trust fracture is intentional aftermath.",
+    ):
+        run = _run()
+        run.continuity_ledger["open_promises_by_name"] = {
+            "public_exposure": "Expose the archive conspiracy publicly to the districts."
+        }
+        qa = ManuscriptQaReport(ending_coherence_notes=[
+            "The archive conspiracy public exposure is resolved on page when the districts receive the evidence.",
+            note,
+        ])
+        assert any("1 of 2" in blocker and "candidate-specific" in blocker
+                   for blocker in compile_publication_blockers(run, qa)), note
+
+
 def test_publication_blockers_detect_material_whole_book_length_miss() -> None:
     run = _run(words_each=1500, target=10_000)
     run.continuity_ledger = {

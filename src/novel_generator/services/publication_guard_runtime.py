@@ -26,9 +26,10 @@ _INTENTIONAL_CLOSURE_MARKERS = (
 _NEGATION_RE = re.compile(r"\b(?:not|never|isn't|wasn't|isnt|wasnt|without)\b", re.IGNORECASE)
 _UNCERTAIN_CLOSURE_RE = re.compile(
     r"\b(?:whether|unclear|uncertain|doubt|unknown|unconfirmed|unverified|possibly|maybe|might|could|may|"
-    r"appears?|seems?|needs?\s+(?:review|verification)|not\s+established)\b",
+    r"appears?|seems?|needs?\s+(?:review|verification)|not\s+established|should|would|proposed|unless|provided\s+that)\b",
     re.IGNORECASE,
 )
+_CONDITIONAL_CLOSURE_RE = re.compile(r"^(?:if|assuming)\b", re.IGNORECASE)
 _CLOSURE_CLAUSES_RE = re.compile(r"[^.!?;]+(?:[.!?;]+|$)")
 # Keep the historical first-line plain-heading check, but only treat explicit
 # Markdown syntax as a heading later in the prose.
@@ -90,7 +91,8 @@ def _chapters(run: Any) -> list[Any]:
 
 def _positive_classification_note(note: str) -> bool:
     lowered = " ".join(str(note or "").lower().split())
-    if not lowered or "?" in lowered or _UNCERTAIN_CLOSURE_RE.search(lowered):
+    if (not lowered or "?" in lowered or _UNCERTAIN_CLOSURE_RE.search(lowered)
+            or _CONDITIONAL_CLOSURE_RE.search(lowered)):
         return False
     for marker in _INTENTIONAL_CLOSURE_MARKERS:
         start = lowered.find(marker)
