@@ -2707,10 +2707,28 @@ def _bounded_publication_score(base: int, penalty: int) -> int:
     return max(1, min(10, base - penalty))
 
 
+def _record_publication_readiness_completed(
+    session: Session, run: GenerationRun, report: ManuscriptQaReport,
+) -> None:
+    record_event(
+        session,
+        run,
+        "publication_readiness_completed",
+        {
+            "message": report.publication_readiness_summary,
+            "label": report.publication_readiness_label,
+            "publication_readiness_score": report.publication_readiness_scores["publication_readiness"],
+            "threshold": PUBLICATION_READINESS_THRESHOLD,
+        },
+    )
+
+
 def _apply_publication_readiness_gate(
     session: Session,
     run: GenerationRun,
     qa_report: ManuscriptQaReport,
+    *,
+    record_completion: bool = True,
 ) -> ManuscriptQaReport:
     if not _is_publication_run(run):
         return qa_report
@@ -2756,18 +2774,9 @@ def _apply_publication_readiness_gate(
             "publication_readiness_summary": summary,
         }
     )
-    record_event(
-        session,
-        run,
-        "publication_readiness_completed",
-        {
-            "message": summary,
-            "label": label,
-            "publication_readiness_score": publication_readiness,
-            "threshold": PUBLICATION_READINESS_THRESHOLD,
-        },
-    )
-    session.commit()
+    if record_completion:
+        _record_publication_readiness_completed(session, run, gated)
+        session.commit()
     return gated
 
 

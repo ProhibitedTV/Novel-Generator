@@ -373,3 +373,33 @@ def test_readiness_wrapper_downgrades_false_publication_ready_result() -> None:
     assert any(item.startswith("Publication blocker:") for item in result.warnings)
     assert pipeline.events[-1][0] == "publication_readiness_guard_applied"
     assert session.commits == 1
+
+
+def test_actual_readiness_gate_emits_only_the_final_label_and_score(monkeypatch) -> None:
+    from novel_generator.services import pipeline
+
+    for disputed, expected_label, expected_score in (
+        (True, "needs editorial revision", 6),
+        (False, "publication-ready", 8),
+    ):
+        run = _run()
+        run.continuity_ledger["open_promises_by_name"] = {
+            "public_exposure": "Expose the archive conspiracy publicly to the districts."
+        }
+        notes = [
+            "The archive conspiracy public exposure is resolved on page when the districts receive the evidence.",
+            ("The Iris/Tarin trust fracture is resolved on page, but the manuscript never shows the payoff."
+             if disputed else "The Iris/Tarin trust fracture is intentional aftermath after their final decision."),
+        ]
+        events = []
+        monkeypatch.setattr(pipeline, "record_event", lambda session, row, name, payload: events.append((name, payload)))
+        gate = _wrap_readiness_gate(pipeline._apply_publication_readiness_gate, pipeline_module=pipeline)
+        session = _Session()
+        result = gate(session, run, ManuscriptQaReport(ending_coherence_notes=notes))
+        expected_events = (["publication_readiness_guard_applied", "publication_readiness_completed"]
+                           if disputed else ["publication_readiness_completed"])
+        assert [name for name, _ in events] == expected_events
+        complete = events[-1][1]
+        assert complete["label"] == result.publication_readiness_label == expected_label
+        assert complete["publication_readiness_score"] == result.publication_readiness_scores["publication_readiness"] == expected_score
+        assert session.commits == 1

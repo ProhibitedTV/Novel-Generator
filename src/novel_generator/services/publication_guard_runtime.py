@@ -404,13 +404,23 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
     @functools.wraps(readiness_gate)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         bound = signature.bind_partial(*args, **kwargs)
-        gated = readiness_gate(*args, **kwargs)
         run = bound.arguments.get("run")
         if run is None or not pipeline_module._is_publication_run(run):
-            return gated
+            return readiness_gate(*args, **kwargs)
 
+        completion_recorder = getattr(pipeline_module, "_record_publication_readiness_completed", None)
+        defer_completion = "record_completion" in signature.parameters and callable(completion_recorder)
+        record_completion = defer_completion and bound.arguments.get("record_completion", True)
+        if defer_completion:
+            # Do not publish a preliminary label: the guard can overturn it.
+            bound.arguments["record_completion"] = False
+        gated = readiness_gate(*bound.args, **bound.kwargs)
+        session = bound.arguments.get("session")
         blockers = compile_publication_blockers(run, gated)
         if not blockers:
+            if record_completion and session is not None:
+                completion_recorder(session, run, gated)
+                session.commit()
             return gated
 
         threshold = int(getattr(pipeline_module, "PUBLICATION_READINESS_THRESHOLD", 7) or 7)
@@ -437,7 +447,6 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
         )
 
         recorder = getattr(pipeline_module, "record_event", None)
-        session = bound.arguments.get("session")
         if callable(recorder) and session is not None:
             recorder(
                 session,
@@ -451,6 +460,9 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
                     "threshold": threshold,
                 },
             )
+        if record_completion and session is not None:
+            completion_recorder(session, run, updated)
+        if session is not None and (callable(recorder) or record_completion):
             session.commit()
         return updated
 
