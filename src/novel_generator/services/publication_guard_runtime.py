@@ -24,6 +24,18 @@ _INTENTIONAL_CLOSURE_MARKERS = (
     "transformed into aftermath",
 )
 _NEGATION_RE = re.compile(r"\b(?:not|never|isn't|wasn't|isnt|wasnt|without)\b", re.IGNORECASE)
+_UNCERTAIN_CLOSURE_RE = re.compile(
+    r"\b(?:whether|unclear|uncertain|doubt|unknown|unconfirmed|unverified|possibly|maybe|might|could|may|"
+    r"appears?|seems?|needs?\s+(?:review|verification)|not\s+established|should|would|proposed|unless|provided\s+that)\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL_CLOSURE_RE = re.compile(r"^(?:if|assuming)\b", re.IGNORECASE)
+_DISAVOWED_CLOSURE_RE = re.compile(
+    r"\b(?:but|however|yet)\b.*\b(?:never\s+(?:shows?|depicts?|demonstrates?)|"
+    r"not\s+(?:shown|depicted|demonstrated|supported|earned)|no\s+(?:on-page\s+)?evidence)\b",
+    re.IGNORECASE,
+)
+_CLOSURE_CLAUSES_RE = re.compile(r"[^.!?;]+(?:[.!?;]+|$)")
 # Keep the historical first-line plain-heading check, but only treat explicit
 # Markdown syntax as a heading later in the prose.
 _CHAPTER_HEADING_RE = re.compile(
@@ -84,14 +96,16 @@ def _chapters(run: Any) -> list[Any]:
 
 def _positive_classification_note(note: str) -> bool:
     lowered = " ".join(str(note or "").lower().split())
-    if not lowered:
+    if (not lowered or "?" in lowered or _UNCERTAIN_CLOSURE_RE.search(lowered)
+            or _CONDITIONAL_CLOSURE_RE.search(lowered)):
         return False
     for marker in _INTENTIONAL_CLOSURE_MARKERS:
         start = lowered.find(marker)
         if start < 0:
             continue
         prefix = lowered[max(0, start - 32) : start]
-        if not _NEGATION_RE.search(prefix):
+        remainder = lowered[start + len(marker) :]
+        if not _NEGATION_RE.search(prefix) and not _DISAVOWED_CLOSURE_RE.search(remainder):
             return True
     return False
 
@@ -109,10 +123,13 @@ def _unclassified_central_debt(debt: dict[str, Any], qa_report: Any) -> list[dic
 
     raw_candidates = debt.get("central_ending_debt_candidates", []) if isinstance(debt, dict) else []
     candidates = [item for item in raw_candidates if isinstance(item, dict)]
+    # A candidate must overlap the part of the note that actually makes a
+    # positive classification, not an adjacent question about another arc.
     positive_notes = [
-        " ".join(str(note or "").split())
+        clause
         for note in list(getattr(qa_report, "ending_coherence_notes", None) or [])
-        if _positive_classification_note(str(note or ""))
+        for clause in _CLOSURE_CLAUSES_RE.findall(" ".join(str(note or "").split()))
+        if _positive_classification_note(clause)
     ]
     if not candidates:
         return []
@@ -387,13 +404,23 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
     @functools.wraps(readiness_gate)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         bound = signature.bind_partial(*args, **kwargs)
-        gated = readiness_gate(*args, **kwargs)
         run = bound.arguments.get("run")
         if run is None or not pipeline_module._is_publication_run(run):
-            return gated
+            return readiness_gate(*args, **kwargs)
 
+        completion_recorder = getattr(pipeline_module, "_record_publication_readiness_completed", None)
+        defer_completion = "record_completion" in signature.parameters and callable(completion_recorder)
+        record_completion = defer_completion and bound.arguments.get("record_completion", True)
+        if defer_completion:
+            # Do not publish a preliminary label: the guard can overturn it.
+            bound.arguments["record_completion"] = False
+        gated = readiness_gate(*bound.args, **bound.kwargs)
+        session = bound.arguments.get("session")
         blockers = compile_publication_blockers(run, gated)
         if not blockers:
+            if record_completion and session is not None:
+                completion_recorder(session, run, gated)
+                session.commit()
             return gated
 
         threshold = int(getattr(pipeline_module, "PUBLICATION_READINESS_THRESHOLD", 7) or 7)
@@ -419,8 +446,9 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
             }
         )
 
+        if record_completion and session is not None:
+            completion_recorder(session, run, updated)
         recorder = getattr(pipeline_module, "record_event", None)
-        session = bound.arguments.get("session")
         if callable(recorder) and session is not None:
             recorder(
                 session,
@@ -434,6 +462,7 @@ def _wrap_readiness_gate(readiness_gate: Callable[..., Any], *, pipeline_module:
                     "threshold": threshold,
                 },
             )
+        if session is not None and (callable(recorder) or record_completion):
             session.commit()
         return updated
 
