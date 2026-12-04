@@ -12,14 +12,15 @@ from ..models import GenerationRun, RunStatus
 logger = logging.getLogger(__name__)
 
 
-def publish_heartbeat(session_factory, run_id, worker_id, *, now=None):
-    """Use a separate short transaction; never update another owner's run."""
+def publish_heartbeat(session_factory, run_id, worker_id, *, recovery_count, now=None):
+    """Use a separate short transaction; never pulse a superseded claim."""
     with session_factory() as session:
         result = session.execute(
             update(GenerationRun)
             .where(GenerationRun.id == run_id,
                    GenerationRun.status == RunStatus.RUNNING,
-                   GenerationRun.worker_id == worker_id)
+                   GenerationRun.worker_id == worker_id,
+                   GenerationRun.recovery_count == recovery_count)
             .values(last_heartbeat_at=now or datetime.utcnow(),
                     updated_at=GenerationRun.updated_at)
         )
@@ -28,7 +29,7 @@ def publish_heartbeat(session_factory, run_id, worker_id, *, now=None):
 
 
 @contextmanager
-def maintain_worker_heartbeat(session_factory, run_id, worker_id, *, interval_seconds):
+def maintain_worker_heartbeat(session_factory, run_id, worker_id, *, recovery_count, interval_seconds):
     """Pulse while the worker owns the run, including during slow inference.
 
     No ORM objects or processing session are shared with the heartbeat thread.
@@ -39,7 +40,7 @@ def maintain_worker_heartbeat(session_factory, run_id, worker_id, *, interval_se
     def pulse():
         while not stop.wait(interval_seconds):
             try:
-                if not publish_heartbeat(session_factory, run_id, worker_id):
+                if not publish_heartbeat(session_factory, run_id, worker_id, recovery_count=recovery_count):
                     return
             except SQLAlchemyError:
                 # A busy database can delay a pulse. Let the next pulse retry;
