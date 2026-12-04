@@ -142,6 +142,8 @@ def test_planned_or_conditional_closure_does_not_clear_publication_readiness() -
         "The Iris/Tarin trust fracture should be classified as intentional aftermath.",
         "The Iris/Tarin trust fracture would be resolved on page in the next draft.",
         "The proposed classification of the Iris/Tarin trust fracture is intentional aftermath.",
+        "The Iris/Tarin trust fracture is resolved on page, but the manuscript never shows the payoff.",
+        "The Iris/Tarin trust fracture is intentional aftermath, but that reading is not supported by the text.",
     ):
         run = _run()
         run.continuity_ledger["open_promises_by_name"] = {

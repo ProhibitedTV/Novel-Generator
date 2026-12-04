@@ -30,6 +30,11 @@ _UNCERTAIN_CLOSURE_RE = re.compile(
     re.IGNORECASE,
 )
 _CONDITIONAL_CLOSURE_RE = re.compile(r"^(?:if|assuming)\b", re.IGNORECASE)
+_DISAVOWED_CLOSURE_RE = re.compile(
+    r"\b(?:but|however|yet)\b.*\b(?:never\s+(?:shows?|depicts?|demonstrates?)|"
+    r"not\s+(?:shown|depicted|demonstrated|supported|earned)|no\s+(?:on-page\s+)?evidence)\b",
+    re.IGNORECASE,
+)
 _CLOSURE_CLAUSES_RE = re.compile(r"[^.!?;]+(?:[.!?;]+|$)")
 # Keep the historical first-line plain-heading check, but only treat explicit
 # Markdown syntax as a heading later in the prose.
@@ -99,7 +104,8 @@ def _positive_classification_note(note: str) -> bool:
         if start < 0:
             continue
         prefix = lowered[max(0, start - 32) : start]
-        if not _NEGATION_RE.search(prefix):
+        remainder = lowered[start + len(marker) :]
+        if not _NEGATION_RE.search(prefix) and not _DISAVOWED_CLOSURE_RE.search(remainder):
             return True
     return False
 
