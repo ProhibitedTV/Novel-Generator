@@ -90,3 +90,26 @@ def test_developmental_capsules_are_not_misrepresented_as_full_source():
     rewritten = _rewrite_manuscript_chapters(messages, _chapters(2), max_chars=30000)
     assert "NOT full chapter prose" in rewritten[0]["content"]
     assert "Full manuscript chapters:" not in rewritten[0]["content"]
+
+
+
+def test_many_chapter_developmental_map_uses_the_real_serialized_budget():
+    chapters = _chapters(256)
+    packet = compile_manuscript_capsules(chapters, max_chars=30_000)
+    assert packet.output_chars == len(json.dumps(packet.chapters, ensure_ascii=False, separators=(",", ":")))
+    assert packet.output_chars <= 30_000
+    assert len(packet.chapters) == 256
+    assert packet.omitted_chapters == 0
+
+
+def test_developmental_prompt_reports_missing_chapters_when_index_cannot_fit():
+    chapters = [SimpleNamespace(chapter_number=n, title="Dense title") for n in range(1, 1501)]
+    packet = compile_manuscript_capsules(chapters, max_chars=30_000)
+    assert packet.mode == "index" and packet.output_chars <= 30_000
+    assert packet.chapters[0]["chapter_number"] == 1
+    assert packet.chapters[-1]["chapter_number"] == 1500
+    assert packet.omitted_chapters == 1500 - len(packet.chapters) > 0
+    messages = [{"role": "user", "content": "Full manuscript chapters:\n[]\n\nReturn a JSON object with exactly these keys:\n{}"}]
+    rewritten = _rewrite_manuscript_chapters(messages, chapters, max_chars=30_000)
+    assert f"{packet.omitted_chapters} chapter records were omitted" in rewritten[0]["content"]
+    assert "do not infer those chapters were reviewed" in rewritten[0]["content"]
