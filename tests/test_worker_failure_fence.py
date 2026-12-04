@@ -3,7 +3,9 @@ from datetime import datetime, timedelta
 import pytest
 from novel_generator.dependencies import get_session_factory
 from novel_generator.models import RunStatus
-from novel_generator.repositories import claim_next_queued_run, get_run, recover_running_runs
+from novel_generator.repositories import (
+    StageAttemptInterrupted, claim_next_queued_run, get_run, recover_running_runs, touch_run_heartbeat,
+)
 from novel_generator.services import pipeline
 from novel_generator.services.provider_errors import ProviderTransportError
 from novel_generator.settings import get_settings
@@ -76,3 +78,32 @@ def test_failed_stale_worker_cannot_change_reclaimed_run(configured_environment,
         assert run.worker_id == "new"
         assert run.recovery_count == 1 and run.chapters[0].content == original
         assert not any(e.event_type in {"provider_retry_scheduled", "run_failed"} for e in run.events)
+
+def test_processing_heartbeat_rolls_back_old_work_after_real_takeover(configured_environment):
+    factory = get_session_factory()
+    with factory() as old:
+        run = make_run(old, chapters=2)
+        run.status = RunStatus.QUEUED
+        run_id, prose = run.id, run.chapters[0].content
+        old.commit()
+        assert claim_next_queued_run(old, "reused-worker").recovery_count == 0
+        old.commit()
+        run.chapters[0].content = "Synthetic unsaved prose from the stale worker."
+
+        with factory() as replacement:
+            assert recover_running_runs(replacement) == 1
+            replacement.commit()
+            newer = claim_next_queued_run(replacement, "reused-worker")
+            expected_heartbeat = newer.last_heartbeat_at
+            assert newer.recovery_count == 1
+            replacement.commit()
+
+        with pytest.raises(StageAttemptInterrupted):
+            touch_run_heartbeat(old, run)
+        old.commit()
+
+    with factory() as session:
+        final = get_run(session, run_id)
+        assert final.recovery_count == 1
+        assert final.last_heartbeat_at == expected_heartbeat
+        assert final.chapters[0].content == prose

@@ -360,7 +360,7 @@ def begin_stage_attempt(
 
 
 class StageAttemptInterrupted(RuntimeError):
-    """A provider response arrived after its stage attempt stopped running."""
+    """A stage result or progress update belongs to a superseded worker claim."""
 
 
 def _finish_stage_attempt(session: Session, attempt: RunStageAttempt, **values) -> RunStageAttempt:
@@ -516,6 +516,21 @@ def claim_next_queued_run(session: Session, worker_id: str | None = None) -> Gen
 
 
 def touch_run_heartbeat(session: Session, run: GenerationRun) -> None:
+    if run.worker_id is not None:
+        # Keep the claim locked until the caller commits pending progress.
+        # Do not flush pending chapters before checking ownership.
+        with session.no_autoflush:
+            current = session.execute(
+                update(GenerationRun).where(
+                    GenerationRun.id == run.id,
+                    GenerationRun.status == RunStatus.RUNNING,
+                    GenerationRun.worker_id == run.worker_id,
+                    GenerationRun.recovery_count == run.recovery_count,
+                ).values(updated_at=GenerationRun.updated_at).execution_options(synchronize_session=False)
+            )
+        if current.rowcount != 1:
+            session.rollback()
+            raise StageAttemptInterrupted("The worker claim changed before progress could be saved.")
     run.last_heartbeat_at = datetime.utcnow()
     session.flush()
 
