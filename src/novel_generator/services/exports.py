@@ -561,7 +561,7 @@ def _add_front_matter(
     include_ai_disclosure: bool,
 ) -> None:
     copyright_lines = [
-        _markdown_title(project.title),
+        _title_line(project.title),
         f"Copyright (c) {front_matter.copyright_year} {front_matter.author_name}. All rights reserved.",
         f"Publisher: {front_matter.publisher}",
     ]
@@ -605,9 +605,9 @@ def _front_matter_markdown(
         "",
         _markdown_title(project.title),
         "",
-        f"Copyright (c) {front_matter.copyright_year} {front_matter.author_name}. All rights reserved.",
+        f"Copyright (c) {front_matter.copyright_year} {_markdown_title(front_matter.author_name)}. All rights reserved.",
         "",
-        f"Publisher: {front_matter.publisher}",
+        f"Publisher: {_markdown_title(front_matter.publisher)}",
         "",
         "## Dedication",
         "",

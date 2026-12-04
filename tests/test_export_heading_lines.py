@@ -60,7 +60,8 @@ def test_exported_titles_preserve_literal_markup(configured_environment, tmp_pat
             )}
         else:
             front = {
-                "author_name": "Nora Vale", "copyright_year": "2026", "publisher": "Glass Orchard Press",
+                "author_name": "Nora <em>Vale</em>", "copyright_year": "2026",
+                "publisher": "Glass *Orchard* &amp; Press",
                 "dedication": "For the archive team.", "author_note": "This is a synthetic publication fixture.",
             }
             made = {
@@ -79,5 +80,15 @@ def test_exported_titles_preserve_literal_markup(configured_environment, tmp_pat
 
         document = Document(made["docx"])
         assert document.paragraphs[0].text == book_title
+        if kind == "publication":
+            expected_front_matter = {"Copyright (c) 2026 Nora <em>Vale</em>. All rights reserved.",
+                                     "Publisher: Glass *Orchard* &amp; Press", book_title}
+            markdown_text = ["".join(child.content for child in tok.children or [])
+                             for tok in tokens if tok.type == "inline"
+                             and all(child.type == "text" for child in tok.children or [])]
+            assert expected_front_matter <= set(markdown_text)
+            paragraphs = [paragraph.text for paragraph in document.paragraphs]
+            assert paragraphs.count(book_title) == 2
+            assert expected_front_matter <= set(paragraphs)
         assert f"Chapter 1: {chapter_title}" in [paragraph.text for paragraph in document.paragraphs]
         assert run.project.title == book_title and run.chapters[0].title == chapter_title
