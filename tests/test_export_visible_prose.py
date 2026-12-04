@@ -1,5 +1,6 @@
 import pytest
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 
 from novel_generator.dependencies import get_session_factory
 from novel_generator.models import RunStatus
@@ -10,7 +11,8 @@ from test_autonomous_editorial import make_run
 
 
 @pytest.mark.parametrize("hide_count", [0, 1, 2])
-def test_production_completion_rejects_docx_with_hidden_prose(configured_environment, monkeypatch, hide_count):
+@pytest.mark.parametrize("formatting", ["direct", "inherited character", "paragraph"])
+def test_production_completion_rejects_docx_with_hidden_prose(configured_environment, monkeypatch, hide_count, formatting):
     original = pipeline.export_run_artifacts
     calls = []
 
@@ -22,8 +24,21 @@ def test_production_completion_rejects_docx_with_hidden_prose(configured_environ
         word = Document(path)
         paragraph = next(p for p in word.paragraphs if "SECOND WITNESS" in p.text)
         assert paragraph.runs
-        for part in paragraph.runs:
-            part.font.hidden = len(calls) <= hide_count
+        if len(calls) <= hide_count:
+            if formatting == "paragraph":
+                hidden = word.styles.add_style("Synthetic hidden paragraph", WD_STYLE_TYPE.PARAGRAPH)
+                hidden.font.hidden = True
+                paragraph.style = hidden
+            elif formatting == "inherited character":
+                base = word.styles.add_style("Synthetic hidden base", WD_STYLE_TYPE.CHARACTER)
+                base.font.hidden = True
+                child = word.styles.add_style("Synthetic inherited visibility", WD_STYLE_TYPE.CHARACTER)
+                child.base_style = base
+                for part in paragraph.runs:
+                    part.style = child
+            else:
+                for part in paragraph.runs:
+                    part.font.hidden = True
         word.save(path)
         return artifacts
 
