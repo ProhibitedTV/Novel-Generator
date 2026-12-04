@@ -384,7 +384,7 @@ def drive_qualification(session, factory, run_id, settings, provider, *, on_wait
         session.commit()
         if claimed is None or claimed.id != run_id:
             raise RuntimeError("Isolated qualification could not claim its saved run.")
-        with maintain_worker_heartbeat(factory, run_id, "local-verification",
+        with maintain_worker_heartbeat(factory, run_id, "local-verification", recovery_count=claimed.recovery_count,
                 interval_seconds=min(30.0, settings.run_stale_after_seconds / 3)):
             process_run_safe(session, claimed, settings, provider)
         session.expire_all()

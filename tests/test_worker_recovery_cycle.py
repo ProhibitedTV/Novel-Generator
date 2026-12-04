@@ -39,7 +39,7 @@ def test_interrupted_run_keeps_checkpoint_through_cooldown_and_reclaim(configure
         session.commit()
         assert claim_next_queued_run(session, "worker-b").id == run_id
         session.commit()
-    assert not publish_heartbeat(factory, run_id, "worker-a")
+    assert not publish_heartbeat(factory, run_id, "worker-a", recovery_count=0)
 
     now = datetime.utcnow()
     with factory() as session:
@@ -53,8 +53,8 @@ def test_interrupted_run_keeps_checkpoint_through_cooldown_and_reclaim(configure
         assert release_provider_retries(session, now=now + timedelta(seconds=30)) == 1
         assert claim_next_queued_run(session, "worker-c").id == run_id
         session.commit()
-    assert publish_heartbeat(factory, run_id, "worker-c")
-    assert not publish_heartbeat(factory, run_id, "worker-b")
+    assert publish_heartbeat(factory, run_id, "worker-c", recovery_count=2)
+    assert not publish_heartbeat(factory, run_id, "worker-b", recovery_count=1)
 
     with factory() as session:
         run = get_run(session, run_id)

@@ -6,10 +6,12 @@ import re
 from typing import Any, Callable
 
 from pydantic import ValidationError
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..models import ChapterStatus, GenerationRun, RunStatus
 from ..repositories import (
+    StageAttemptInterrupted,
     begin_stage_attempt,
     complete_stage_attempt,
     create_chapters_from_outline,
@@ -3348,12 +3350,37 @@ def _export_completed_run(session, run, completed_chapters, settings, qa_report,
     session.commit()
 
 
+def _fence_worker_failure(
+    session: Session, run_id: str, worker_id: str | None, recovery_count: int,
+) -> bool:
+    if worker_id is None:  # Standalone pipeline/verification calls do not have a worker claim.
+        return True
+    # Validate and take the row's write lock in one statement. A read followed
+    # by a write would allow recovery to reassign the run between them.
+    with session.no_autoflush:
+        claimed = session.execute(
+            update(GenerationRun).where(
+                GenerationRun.id == run_id,
+                GenerationRun.status == RunStatus.RUNNING,
+                GenerationRun.worker_id == worker_id,
+                GenerationRun.recovery_count == recovery_count,
+            ).values(updated_at=GenerationRun.updated_at).execution_options(synchronize_session=False)
+        )
+    if claimed.rowcount == 1:
+        return True
+    session.rollback()
+    return False
+
+
 def process_run_safe(session: Session, run: GenerationRun, settings: Settings, client: ProviderManager | OllamaClient) -> None:
+    claim = (run.id, run.worker_id, run.recovery_count)
     try:
         process_run(session, run, settings, client)
-    except RunCanceled:
+    except (RunCanceled, StageAttemptInterrupted):
         return
     except (ProviderError, ProviderTransportError) as exc:
+        if not _fence_worker_failure(session, *claim):
+            return
         from .run_recovery import schedule_provider_retry
         if schedule_provider_retry(session, run, settings, exc):
             return
@@ -3374,6 +3401,8 @@ def process_run_safe(session: Session, run: GenerationRun, settings: Settings, c
         if autonomous_editorial.enabled(run):
             autonomous_editorial.save_report(session, run, settings, "not_passed", error=str(exc))
     except Exception as exc:
+        if not _fence_worker_failure(session, *claim):
+            return
         from .run_recovery import schedule_provider_retry
         if schedule_provider_retry(session, run, settings, exc):
             return

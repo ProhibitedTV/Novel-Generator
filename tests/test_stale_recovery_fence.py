@@ -37,7 +37,7 @@ def test_recovery_leaves_a_changed_candidate_untouched(configured_environment, m
             candidates = list(rows)
             assert [row.id for row in candidates] == [run_id]
             if transition == "heartbeat":
-                assert publish_heartbeat(factory, run_id, "original", now=current)
+                assert publish_heartbeat(factory, run_id, "original", recovery_count=0, now=current)
             else:
                 with factory() as other:
                     run = get_run(other, run_id)
