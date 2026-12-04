@@ -359,27 +359,43 @@ def begin_stage_attempt(
     return attempt
 
 
+class StageAttemptInterrupted(RuntimeError):
+    """A provider response arrived after its stage attempt stopped running."""
+
+
+def _finish_stage_attempt(session: Session, attempt: RunStageAttempt, **values) -> RunStageAttempt:
+    # Recovery can interrupt the persisted attempt while this process waits
+    # on a provider. An ORM object's cached status is not evidence of ownership.
+    with session.no_autoflush:
+        changed = session.execute(
+            update(RunStageAttempt).where(
+                RunStageAttempt.id == attempt.id,
+                RunStageAttempt.status == "running",
+            ).values(**values).execution_options(synchronize_session=False)
+        )
+    if changed.rowcount != 1:
+        session.rollback()
+        raise StageAttemptInterrupted("The saved stage attempt is no longer running.")
+    session.refresh(attempt, attribute_names=list(values))
+    return attempt
+
+
 def complete_stage_attempt(session: Session, attempt: RunStageAttempt, output: str) -> RunStageAttempt:
     now = datetime.utcnow()
-    attempt.status = "success"
-    attempt.completed_at = now
-    attempt.duration_ms = max(0, int((now - attempt.started_at).total_seconds() * 1000))
-    attempt.output_chars = len(output or "")
-    attempt.error_type = None
-    attempt.error_message = None
-    session.flush()
-    return attempt
+    return _finish_stage_attempt(
+        session, attempt, status="success", completed_at=now,
+        duration_ms=max(0, int((now - attempt.started_at).total_seconds() * 1000)),
+        output_chars=len(output or ""), error_type=None, error_message=None,
+    )
 
 
 def fail_stage_attempt(session: Session, attempt: RunStageAttempt, exc: Exception) -> RunStageAttempt:
     now = datetime.utcnow()
-    attempt.status = "failed"
-    attempt.completed_at = now
-    attempt.duration_ms = max(0, int((now - attempt.started_at).total_seconds() * 1000))
-    attempt.error_type = type(exc).__name__
-    attempt.error_message = str(exc)
-    session.flush()
-    return attempt
+    return _finish_stage_attempt(
+        session, attempt, status="failed", completed_at=now,
+        duration_ms=max(0, int((now - attempt.started_at).total_seconds() * 1000)),
+        error_type=type(exc).__name__, error_message=str(exc),
+    )
 
 
 def list_stage_attempts(session: Session, run_id: str) -> list[RunStageAttempt]:

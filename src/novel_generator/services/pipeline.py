@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..models import ChapterStatus, GenerationRun, RunStatus
 from ..repositories import (
+    StageAttemptInterrupted,
     begin_stage_attempt,
     complete_stage_attempt,
     create_chapters_from_outline,
@@ -3375,7 +3376,7 @@ def process_run_safe(session: Session, run: GenerationRun, settings: Settings, c
     claim = (run.id, run.worker_id, run.recovery_count)
     try:
         process_run(session, run, settings, client)
-    except RunCanceled:
+    except (RunCanceled, StageAttemptInterrupted):
         return
     except (ProviderError, ProviderTransportError) as exc:
         if not _fence_worker_failure(session, *claim):
