@@ -7,7 +7,8 @@ import os
 from typing import Any, Callable
 
 from .context_runtime import _configured_context_tokens, _provider_client
-from .provider_controls import make_output_budget_marker, extract_ollama_controls_marker
+from .ollama_adaptive import estimated_input as estimate_ollama_input
+from .provider_controls import make_output_budget_marker, extract_ollama_controls_marker, is_private_control_message
 
 
 _INSTALLED = False
@@ -131,6 +132,7 @@ def shed_optional_context(
     *,
     configured_context_tokens: int,
     requested_reserve_tokens: int,
+    estimate_input: Callable[[list[dict[str, str]]], int] = _estimated_tokens,
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     """Remove optional derived context until a bounded output reserve is available."""
 
@@ -139,7 +141,7 @@ def shed_optional_context(
     reserve = min(max(2_048, context_tokens // 3), requested)
     reserve = min(reserve, max(1, context_tokens - 1))
     input_budget = max(1, context_tokens - reserve)
-    before_tokens = _estimated_tokens(messages)
+    before_tokens = estimate_input(messages)
     rewritten = [dict(message) for message in messages]
     removed: list[str] = []
 
@@ -156,10 +158,10 @@ def shed_optional_context(
                     break
             if changed:
                 removed.append(prefix.split(" (", 1)[0].strip())
-            if _estimated_tokens(rewritten) <= input_budget:
+            if estimate_input(rewritten) <= input_budget:
                 break
 
-    after_tokens = _estimated_tokens(rewritten)
+    after_tokens = estimate_input(rewritten)
     telemetry = {
         "context_headroom_requested_reserve_tokens": requested,
         "context_headroom_reserve_tokens": reserve,
@@ -204,10 +206,18 @@ def _wrap_supervised_provider_chat(
             context_tokens = _configured_context_tokens(client, provider_name)
 
             if headroom_enabled and context_tokens:
+                provider = _provider_client(client, provider_name)
+                adaptive = provider_name == "ollama" and getattr(provider, "adaptive_runtime", False)
+                def adaptive_input(items):
+                    # The Ollama client removes internal controls before sizing
+                    # the request. Match its UTF-8/template estimate here too.
+                    return estimate_ollama_input([item for item in items if not is_private_control_message(item)])
+
                 rewritten, headroom = shed_optional_context(
                     messages,
                     configured_context_tokens=context_tokens,
                     requested_reserve_tokens=requested_reserve,
+                    estimate_input=adaptive_input if adaptive else _estimated_tokens,
                 )
                 effective_output_budget = int(headroom["context_headroom_reserve_tokens"])
             else:
