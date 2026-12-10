@@ -1016,7 +1016,7 @@ def build_continuity_update_messages(
                 f"Relevant canon registry:\n{json.dumps(relevant_canon, indent=2)}\n\n"
                 f"Chapter summary:\n{(chapter.summary if summary_override is None else summary_override) or ''}\n\n"
                 f"Actual chapter prose (source of truth):\n{chapter.content or ''}\n\n"
-                "Return a JSON object with exactly these keys:\n"
+                "Return a JSON object with these keys (source_evidence may be omitted):\n"
                 "{\n"
                 '  "chapter_outcome": "string",\n'
                 '  "current_patch_status": "string",\n'
@@ -1035,6 +1035,7 @@ def build_continuity_update_messages(
                 "    }\n"
                 "  ],\n"
                 '  "entity_state_changes": {"Entity Name": "what changed"},\n'
+                '  "source_evidence": [{"kind": "object|relationship|knowledge", "subject": "specific name", "claim": "what the passage establishes", "excerpt": "exact prose quote"}],\n'
                 '  "open_promises_by_name": {"promise label": "why it is still live"},\n'
                 '  "ideology_state_by_character": {"Character": "current belief state"},\n'
                 '  "ideology_shift_notes": {"Character": "intentional shift or consistency note"},\n'
@@ -1070,6 +1071,7 @@ def build_continuity_update_messages(
                 "- resolved_threads, side_character_decisions, ideology_shift_notes, entity_state_changes, and system_state_transitions contain only NEW resolutions or changes from this chapter; do not repeat or paraphrase historical entries\n"
                 "- open_threads, open_promises_by_name, memory_damage, trust_fractures, civilian_pressure_points, and emotional_open_loops are complete current live snapshots; explicit empty lists or objects retire resolved state\n"
                 "- derive changes from actual chapter prose; the summary and prior ledger are context, not permission to invent events\n"
+                "- optionally record up to eight material facts for future chapters: named object ownership or destruction, established relationships, or who learns a secret. Copy a short contiguous excerpt verbatim from actual prose, not the summary. Omit inference, hearsay, and future plans. Return [] if no fact needs carrying forward.\n"
                 "- keep descriptions concise; omit historical exposition and repeated moral commentary, while retaining every still-live fact\n"
                 "- only list intentionally new canonical entities in new_entities_introduced\n"
                 "- explicitly track which named entities changed state and which open promises are still live\n"
@@ -1793,11 +1795,13 @@ def parse_chapter_critique(text: str) -> ChapterCritique:
     return ChapterCritique.model_validate(payload)
 
 
-def parse_continuity_update(text: str) -> ChapterContinuityUpdate:
+def parse_continuity_update(text: str, *, source_text: str | None = None) -> ChapterContinuityUpdate:
+    from .continuity_evidence import bind_source_evidence
+
     payload = extract_json_payload(text)
     if isinstance(payload, dict) and "continuity_update" in payload:
         payload = payload["continuity_update"]
-    return ChapterContinuityUpdate.model_validate(payload)
+    return ChapterContinuityUpdate.model_validate(bind_source_evidence(payload, source_text))
 
 
 def parse_manuscript_qa_report(text: str) -> ManuscriptQaReport:

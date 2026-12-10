@@ -1188,7 +1188,7 @@ def _refresh_metadata(session, run, chapters, client):
                      and item.get("metadata_hash") == metadata_hash
                      for item in _events(run, "autonomous_metadata_refreshed"))
         def parse_snapshot(raw):
-            update = parse_continuity_update(raw)
+            update = parse_continuity_update(raw, source_text=chapter.content)
             if not set(LIVE_SNAPSHOT_FIELDS) <= update.model_fields_set:
                 raise ValueError("Automatic reconciliation requires explicit values for all live continuity fields.")
             # Validate the actual merge before the extraction is checkpointed.

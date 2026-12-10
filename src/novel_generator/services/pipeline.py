@@ -1765,7 +1765,7 @@ def _load_draft_continuity(session, run, chapter, ledger, story_bible, outline_e
     autonomous = autonomous_editorial.enabled(run)
 
     def parse_update(raw):
-        update = parse_continuity_update(raw)
+        update = parse_continuity_update(raw, source_text=chapter.content)
         if autonomous:
             _ledger_from_update(ledger, update)
         return update
@@ -1798,7 +1798,7 @@ def _load_draft_continuity(session, run, chapter, ledger, story_bible, outline_e
         return _generate_structured_output(
             session, run, client, continuity_provider_name, continuity_model_name,
             lambda: build_continuity_update_messages(run.project, chapter, ledger, story_bible),
-            parse_update if autonomous else parse_continuity_update,
+            parse_update,
             f"chapter {chapter.chapter_number} continuity update",
             "continuity_update", chapter.chapter_number,
         )

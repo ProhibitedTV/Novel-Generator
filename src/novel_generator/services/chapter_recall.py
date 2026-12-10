@@ -5,6 +5,8 @@ import json
 import re
 from typing import Any
 
+from .continuity_evidence import read_source_evidence
+
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_\-']{2,}", re.IGNORECASE | re.ASCII)
 _STOP = {
@@ -190,6 +192,18 @@ def compile_chapter_recall(
         return ChapterRecall(payload={}, output_chars=2)
 
     focus_terms = _terms(focus)
+    # A distinctive multi-word subject ties a fact to the new scene. A
+    # coincidentally shared first name is not enough to inject distant notes.
+    anchors_by_number = {}
+    for chapter in prior:
+        evidence = read_source_evidence(
+            _as_dict(getattr(chapter, "continuity_update", None)),
+            str(getattr(chapter, "content", "") or ""),
+        )
+        matches = [(fact, _terms(fact.subject)) for fact in evidence]
+        anchors_by_number[chapter.chapter_number] = [
+            (fact, terms) for fact, terms in matches if len(terms) >= 2 and terms <= focus_terms
+        ][:3]
     recent = prior[-recent_count:] if recent_count else []
     recent_numbers = {int(getattr(chapter, "chapter_number", 0) or 0) for chapter in recent}
 
@@ -203,12 +217,16 @@ def compile_chapter_recall(
         # facts absent from its summary and plan.
         source_terms = _terms(getattr(chapter, "content", "") or "")
         source_overlap = source_terms & focus_terms
-        overlap = (candidate_terms & focus_terms) | (source_overlap if len(source_overlap) >= 2 else set())
+        anchors = anchors_by_number[number]
+        anchored_terms = set().union(*(terms for _, terms in anchors))
+        overlap = (candidate_terms & focus_terms) | (source_overlap if len(source_overlap) >= 2 else set()) | anchored_terms
         if not overlap:
             continue
         # Prefer strong semantic overlap, then more recent old chapters when scores tie.
         score = len(overlap) * 10 + sum(2 for token in overlap if len(token) >= 7)
         score += 5 * len(source_overlap) if len(source_overlap) >= 2 else 0
+        if anchors:
+            score += 50
         ranked.append((score, number, chapter, overlap))
     ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
     relevant = ranked[:relevant_count]
@@ -249,6 +267,22 @@ def compile_chapter_recall(
     payload["_chapter_recall"]["relevant_callback_count"] = sum(
         1 for row in payload["chapters"] if row.get("selection") == "relevant_callback"
     )
+    if any(anchors_by_number[row["chapter_number"]] for row in payload["chapters"]):
+        rule = (
+            "Source-backed continuity notes are tentative interpretations. Read their verbatim excerpts. "
+            "Reconcile an apparent reversal before repeating an irreversible event; account for flashbacks, copies, "
+            "or explicit changes in the prose rather than silently overriding earlier events."
+        )
+        if _json_chars(payload) + _json_chars(rule) + 1 <= budget:
+            payload["rules"].append(rule)
+        for row in payload["chapters"]:
+            for fact, _ in anchors_by_number[row["chapter_number"]]:
+                row.setdefault("source_backed_notes", []).append(fact.model_dump())
+                if _json_chars(payload) > budget:
+                    row["source_backed_notes"].pop()
+                    if not row["source_backed_notes"]:
+                        del row["source_backed_notes"]
+                    break
     for row in payload["chapters"]:
         excerpts = _source_matches(chapter_by_number[row["chapter_number"]], focus_terms)
         for excerpt in excerpts:
