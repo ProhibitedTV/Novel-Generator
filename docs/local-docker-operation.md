@@ -25,3 +25,39 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T worker 
 ```
 
 Use a fresh output directory each time. Inspect `report.json`: both `pipeline_complete` and `autonomous_checks_passed` must be true. A short successful qualification proves execution through export for that sample, not novel-scale quality.
+
+## Check storage before changing Compose layouts
+
+The base Compose file uses Docker named volumes. The local override uses this
+checkout's `data/` and `artifacts/` directories instead. Switching between them
+can show an empty dashboard even while the other location still contains books.
+An empty dashboard is not evidence that those books were deleted.
+
+Inspect the selected database before queueing another book:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T web python -m novel_generator.services.storage_inspection --database /app/data/novel_generator.db --expect-runs
+```
+
+For a fresh installation, omit `--expect-runs`. When comparing accessible SQLite
+files, repeat `--database` with the active store first:
+
+```powershell
+python -m novel_generator.services.storage_inspection --database ./data/novel_generator.db --database ./backup/novel_generator.db
+```
+
+The command reads a consistent snapshot of table counts without migrations,
+model calls, or changes to runs. It does not print titles or manuscript prose.
+Exit code 0 means inspection succeeded with no storage warning, 1 means a file
+is missing, unreadable or not an application database, and 2 means the active
+store is empty when runs were expected or another supplied store contains runs.
+This checks storage selection, not manuscript quality or export integrity.
+
+Use `docker inspect novel-generator-web-1` to check its actual mounts and
+`docker volume inspect novel-generator_app_data novel-generator_app_artifacts`
+to identify the named stores. Do not prune volumes while investigating missing
+history. Stop the web and worker before transferring data, preserve both source
+and destination, take a SQLite backup, and copy the matching artifacts with
+content verification. Do not overwrite a populated destination or merge two
+independently used databases. The inspection command never transfers data or
+chooses a store for you.
