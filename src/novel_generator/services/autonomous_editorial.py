@@ -295,6 +295,11 @@ IDENTITY_RULES = (
     "A chapter calling the same two people sisters and then a mother/daughter pair is a required identity correction "
     "unless the actual text establishes a different referent or relationship. A shared parent cannot silently become "
     "a different generation. Check the entire source for an explanation, not an imagined one. "
+    "Canon lists are not exhaustive cast registries unless the author explicitly makes them closed. "
+    "Absence from a cast or supporting-cast list alone is not an identity contradiction. Read complete character "
+    "agendas for relationship facts about people mentioned inside goals or fears, even without their own cast entry. "
+    "Keep contradictions with explicit author constraints or incompatible relationships in the actual narration blocking. "
+    "Repairs must correct actual prose, never demand additions or changes to the story bible, cast registry, or metadata. "
     "Do not audit object transfers, travel, technical progress, style or ending in this scope. "
     "Set plot_coherent, prose_clean and ending_complete true. canon_consistent is false for demonstrated identity "
     "defects. Only character or continuity issues are allowed, with exact source paragraph evidence and a local repair. "
@@ -564,7 +569,7 @@ def _review(session, run, chapters, context: dict, client, scope: str) -> Editor
             adjudication_controls["temperature"] = config.ollama_adjudication_temperature
     # Recheck pairs under the complete source-reference contract, including
     # internal contradictions surfaced while comparing their event sequence.
-    fingerprint_inputs = {"contract": 26 if scope in PAIR_SCOPES else 25 if scope in {"whole_book", "developmental_chapter", "canon_identity"} else 22, "context": context, "provider": provider, "model": model, "scope": scope, "controls": controls,
+    fingerprint_inputs = {"contract": 27 if scope == "canon_identity" else 26 if scope in PAIR_SCOPES else 25 if scope in {"whole_book", "developmental_chapter"} else 22, "context": context, "provider": provider, "model": model, "scope": scope, "controls": controls,
                          "adjudication_controls": adjudication_controls,
                          "adjudicator": [adjudicator_provider, adjudicator_model]}
     fingerprint_inputs.update(reviewer_identity=reviewer_identity, adjudicator_identity=adjudicator_identity)
@@ -1323,7 +1328,8 @@ def _identity_context(run, chapter):
     bible = run.story_bible or {}
     return {"author_brief": run_book_brief(run), "chapter_number": chapter.chapter_number,
         "actual_prose": chapter.content or "", "stable_character_canon": {
-            "cast": bible.get("cast", []), "relationships": [{"name": row.get("name"),
+            "cast": bible.get("cast", []), "character_agendas": bible.get("character_agendas", []),
+            "relationships": [{"name": row.get("name"),
                 "relationship_to_protagonist": row.get("relationship_to_protagonist")}
                 for row in bible.get("character_agendas", [])]}}
 

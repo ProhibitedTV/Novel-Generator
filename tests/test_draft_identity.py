@@ -50,3 +50,64 @@ def test_changed_canon_invalidates_draft_identity_evidence(configured_environmen
         editor.ensure_chapter(session,run,run.chapters[0],None,get_settings(),object())
         assert len(calls)==before+2
         assert editor._events(run,'autonomous_review_completed')[-1]['scope']=='canon_identity'
+
+@pytest.mark.parametrize('canonical_role', ['sister', 'brother'])
+def test_identity_audit_uses_relationships_inside_agendas_without_rewriting_canon(
+        configured_environment, monkeypatch, canonical_role):
+    source = "Mara's sister, Rin, waited by the ferry with the ledger."
+    corrected = "Mara's brother, Rin, waited by the ferry with the ledger."
+    seen = []
+
+    def review(context, numbers):
+        value = clean_review(numbers)
+        if context['scope'] != 'canon_identity':
+            return value
+        seen.append(context)
+        assert context['stable_character_canon']['character_agendas'][0]['want'] == f'Find her {canonical_role}, Rin.'
+        # A new name missing from the cast must be checked against full canon,
+        # not silently repaired or added to the story bible.
+        if "Mara's sister" in context['actual_prose']:
+            allegation = 'proposed_review_to_verify' not in context
+            if allegation or canonical_role == 'brother':
+                value.update(canon_consistent=False, issues=[{
+                    'chapter_number': 1, 'category': 'character',
+                    'problem': ('Rin is missing from the compact cast.' if allegation
+                                else 'The prose calls the established brother a sister.'),
+                    'evidence': 'Source paragraphs', 'evidence_paragraphs': [1],
+                    'repair_instruction': 'Correct the relationship in the narration only.',
+                    'repair_scope': 'passage',
+                }])
+        return value
+
+    install_fake_provider(monkeypatch, review_fn=review, revision=corrected)
+    with get_session_factory()() as session:
+        run = make_run(session)
+        run.story_bible = {**run.story_bible, 'character_agendas': [
+            {'name': 'Mara', 'want': f'Find her {canonical_role}, Rin.',
+             'relationship_to_protagonist': 'Self'}]}
+        original_canon = dict(run.story_bible)
+        run.chapters[0].content = source
+        session.commit()
+        editor.ensure_chapter(session, run, run.chapters[0], None, get_settings(), object())
+        assert run.chapters[0].content == (source if canonical_role == 'sister' else corrected)
+        assert bool(editor._events(run, 'autonomous_repair_started')) == (canonical_role == 'brother')
+        assert run.story_bible == original_canon
+        assert any('proposed_review_to_verify' in context for context in seen)
+
+
+def test_identity_cache_rechecks_changed_agenda_facts(configured_environment, monkeypatch):
+    seen = []
+    def review(context, numbers):
+        if context['scope'] == 'canon_identity':
+            seen.append(context['stable_character_canon']['character_agendas'])
+        return clean_review(numbers)
+    install_fake_provider(monkeypatch, review_fn=review)
+    with get_session_factory()() as session:
+        run = make_run(session)
+        for goal in ['Find her sister, Rin.', 'Find her brother, Rin.']:
+            run.story_bible = {**run.story_bible, 'character_agendas': [
+                {'name': 'Mara', 'want': goal, 'relationship_to_protagonist': 'Self'}]}
+            session.commit()
+            editor.ensure_chapter(session, run, run.chapters[0], None, get_settings(), object())
+        assert len(seen) == 2
+        assert seen[0][0]['want'] != seen[1][0]['want']

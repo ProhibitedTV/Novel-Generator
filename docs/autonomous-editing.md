@@ -242,3 +242,12 @@ and whole-book audits. Repairs run before advancing to the next expensive tier
 when a preceding tier fails; all required reviews still have to pass on the
 final source. This avoids spending pairwise inference on a version already
 known to require revision.
+
+Identity audits retain complete character agendas alongside the cast and explicit
+relationship list. A relative named in a goal or fear is not necessarily a
+separate cast entry; omission from a compact list alone cannot establish a prose
+contradiction. Both reviewer and verifier must still retain conflicts with
+explicit author constraints and inconsistent on-page family roles. Repairs target
+manuscript prose, not additions to the story bible. Identity cache contract 27
+invalidates earlier judgments and includes those complete agenda facts in its
+fingerprint.
