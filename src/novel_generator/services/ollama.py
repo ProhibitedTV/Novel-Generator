@@ -231,6 +231,14 @@ class OllamaClient:
         models = data.get("models", [])
         return [item.get("name", "").strip() for item in models if item.get("name")]
 
+    def has_local_model_weights(self, model_name: str) -> bool:
+        """Conservatively recognize installed GGUF weights for a private local-only task."""
+        data = self._request("POST", "/api/show", json={"model": model_name})
+        details = data.get("details")
+        return (not data.get("remote_model") and not data.get("remote_host")
+                and isinstance(details, dict) and details.get("format") == "gguf"
+                and isinstance(data.get("model_info"), dict) and bool(data["model_info"]))
+
     def model_identity(self, model_name: str) -> dict:
         """Resolve mutable tags afresh before reusing an editorial verdict."""
         canonical = model_name if ":" in model_name.rsplit("/", 1)[-1] else model_name + ":latest"

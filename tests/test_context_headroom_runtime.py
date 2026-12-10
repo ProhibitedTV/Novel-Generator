@@ -210,3 +210,35 @@ def test_thinking_review_retains_its_reasoning_allowance_without_changing_normal
     wrapped(None, None, client, 'ollama', 'editor', source, stage='autonomous_review')
     assert extract_output_budget_marker(captured[0])[1] == 8192
     assert extract_output_budget_marker(captured[1])[1] == 6144
+
+
+def test_adaptive_ollama_uses_same_token_estimator_as_provider():
+    from novel_generator.services.ollama_adaptive import estimated_input
+    from novel_generator.services.provider_controls import make_ollama_controls_marker
+
+    got = {}
+    def supervised(session, run, client, provider_name, model_name, messages, *, stage, metadata=None):
+        got.update(messages=messages, metadata=metadata)
+        return "ok"
+
+    prompt = [
+        {"role": "system", "content": "Revise the chapter without dropping essential evidence."},
+        {"role": "user", "content": _block(
+            "Narrative horizon (causal contract; use it to preserve long-range structure and do not quote it in prose):\n",
+            6000,
+        ) + "ESSENTIAL SOURCE\n" + ("núcleo " * 5300)},
+    ]
+    # Reproduce the previous mismatch: the character estimate claims to fit,
+    # but the real 24K adaptive provider rejects with output headroom included.
+    assert sum(len(row["content"]) for row in prompt) / 4 + 8192 < 24576
+    assert estimated_input(prompt) + 8192 > 24576
+    wrapped = _wrap_supervised_provider_chat(supervised, reserve_tokens=8192)
+    wrapped(None, None, SimpleNamespace(num_ctx=24576, adaptive_runtime=True, num_predict=8192),
+            "ollama", "qwen", [make_ollama_controls_marker(think=False), *prompt], stage="chapter_revision")
+    messages, reserve = extract_output_budget_marker(got["messages"])
+    del messages[0]
+    assert reserve == 8192
+    assert got["metadata"]["optional_context_blocks_removed"] == ["Narrative horizon"]
+    assert got["metadata"]["context_headroom_satisfied"]
+    assert estimated_input(messages) + reserve <= 24576
+    assert messages[-1]["content"] == "ESSENTIAL SOURCE\n" + ("núcleo " * 5300)

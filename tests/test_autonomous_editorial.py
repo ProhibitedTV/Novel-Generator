@@ -55,7 +55,7 @@ def make_run(session, chapters=1):
     return run
 
 
-def install_fake_provider(monkeypatch, *, review_fn=None, revision=REPAIRED):
+def install_fake_provider(monkeypatch, *, review_fn=None, revision=REPAIRED, screen_fn=None):
     calls = []
 
     def generate(session, run, client, provider, model, build_messages, parser, label, stage, chapter_number=None):
@@ -84,6 +84,10 @@ def install_fake_provider(monkeypatch, *, review_fn=None, revision=REPAIRED):
 
     def chat(session, run, client, provider, model, messages, *, stage, chapter_number=None, **kwargs):
         calls.append((stage, chapter_number))
+        if stage == "early_recall_screen":
+            if screen_fn:
+                return screen_fn(json.loads(messages[-1]["content"]))
+            return '{}'  # Malformed screens route to detailed review.
         return revision if stage == "autonomous_revision" else "The ledger is secured beside the ferry."
 
     monkeypatch.setattr(pipeline, "_generate_structured_output", generate)
@@ -1462,3 +1466,194 @@ def test_core_stage_interruptions_never_become_content_fallbacks(configured_envi
                                         pipeline._story_bible_from_run(run), get_settings(), object())
         assert chapter.content == original
         assert not any("fallback" in event.event_type for event in run.events)
+
+
+@pytest.mark.parametrize(
+    "earlier_text,subject,bad,fixed",
+    [
+        (
+            "Tessa burned the original orchard deed until only ash remained.",
+            "orchard deed",
+            "Tessa handed over the intact original orchard deed.",
+            "Tessa opened the envelope and offered a sworn statement instead.",
+        ),
+        (
+            "June kept the vault code sealed; Felicity had never seen a digit.",
+            "vault code",
+            "Felicity recalled the vault code and opened the door.",
+            "Felicity tried a guess, then stood back when the vault stayed locked.",
+        ),
+    ],
+)
+def test_early_recall_audits_both_sources_and_repairs_only_current_chapter(
+    configured_environment, monkeypatch, earlier_text, subject, bad, fixed,
+):
+    from novel_generator.services.prompts import parse_continuity_update
+
+    audits = []
+    def review(context, numbers):
+        verdict = clean_review(numbers)
+        if context.get("early_recall_repair_target") == 3:
+            first, newest = context["actual_chapters"]
+            assert first["chapter_number"] == 1 and earlier_text in first["actual_prose"]
+            assert newest["chapter_number"] == 3
+            assert context["earlier_navigation_notes"][0]["subject"] == subject
+            audits.append(newest["actual_prose"])
+            if bad in newest["actual_prose"]:
+                verdict["canon_consistent"] = False
+                verdict["issues"] = [dict(
+                    issue(number=3, evidence="Source paragraphs"),
+                    problem="The new scene contradicts the prior established fact.",
+                    repair_instruction=f"Replace the contradictory second paragraph with: {fixed}",
+                    source_references=[
+                        {"chapter_number": 1, "paragraph_number": 1},
+                        {"chapter_number": 3, "paragraph_number": 2},
+                    ],
+                )]
+        return verdict
+
+    screened = []
+    def screen(context):
+        prose = context["actual_chapters"][1]["actual_prose"]
+        screened.append(prose)
+        return json.dumps({
+            "verdict": "contradiction" if bad in prose else "consistent",
+            "earlier_fact": earlier_text,
+            "later_fact": bad if bad in prose else fixed,
+            "interpretation": "Compare the callback against the earlier source.",
+        })
+
+    calls = install_fake_provider(monkeypatch, review_fn=review, revision=fixed, screen_fn=screen)
+    with get_session_factory()() as session:
+        run = make_run(session, chapters=3)
+        earlier, middle, newest = run.chapters
+        earlier.content = earlier_text
+        earlier.continuity_update = parse_continuity_update(json.dumps({
+            "chapter_outcome": "A permanent change.",
+            "world_state": "",
+            "current_patch_status": "",
+            "timeline_entry": "A constraint gets established.",
+            "source_evidence": [{"kind": "object" if subject == "orchard deed" else "knowledge",
+                                 "subject": subject, "claim": earlier_text, "excerpt": earlier_text}],
+        }), source_text=earlier_text).model_dump(exclude_unset=True)
+        newest.outline_summary = f"Resolve the conflict over the {subject}."
+        newest.content = f"The night grew cold.\n\n{bad}\n\nThe lantern stayed lit."
+        run.max_words_per_chapter = 60
+        run.target_word_count = 100
+        session.commit()
+        ledger = pipeline._build_initial_ledger(parse_story_bible(_story_bible_json()))
+        editor.ensure_chapter(session, run, newest, ledger, get_settings(), object())
+        assert earlier.content == earlier_text
+        assert middle.content == PROSE
+        assert newest.content == f"The night grew cold.\n\n{fixed}\n\nThe lantern stayed lit."
+        assert len(audits) == 2  # allegation and independent adjudication
+        assert len(screened) == 2
+        assert bad in screened[0] and fixed in screened[1]
+        assert calls.count(("early_recall_screen", 3)) == 2
+        assert calls.count(("autonomous_revision", 3)) == 1
+
+
+def test_early_pair_rejects_single_source_or_edit_to_older_chapter():
+    chapters = [SimpleNamespace(chapter_number=1, content=PROSE),
+                SimpleNamespace(chapter_number=24, content=REPAIRED)]
+    refs = [{"chapter_number": 1, "paragraph_number": 1},
+            {"chapter_number": 24, "paragraph_number": 1}]
+    for target, citations in ((1, refs), (24, refs[1:])):
+        raw = clean_review([1, 24])
+        raw["issues"] = [dict(issue(number=target), source_references=citations)]
+        validated = editor.validate_review(json.dumps(raw), chapters)
+        with pytest.raises(ValueError, match="current chapter, cite both"):
+            editor._validate_early_recall_issues(validated, chapters, 24)
+
+
+def test_early_pair_checks_unplanned_actual_callback_and_ignores_stale_notes(monkeypatch):
+    from novel_generator.services.prompts import parse_continuity_update
+
+    original = "Tessa burned the original orchard deed until only ash remained."
+    seed = parse_continuity_update(json.dumps({
+        "chapter_outcome": "An object is destroyed.", "current_patch_status": "",
+        "world_state": "", "timeline_entry": "An object is destroyed.",
+        "source_evidence": [{"kind": "object", "subject": "orchard deed",
+                             "claim": "The deed was destroyed.", "excerpt": original}],
+    }), source_text=original).model_dump(exclude_unset=True)
+    prior = SimpleNamespace(chapter_number=1, content=original, title="Fire", summary="A dispute.",
+                            outline_summary="A dispute.", status=ChapterStatus.COMPLETED,
+                            continuity_update=seed)
+    newest = SimpleNamespace(chapter_number=3, content="She produced the orchard deed.",
+                              title="The hearing", outline_summary="The hearing begins.")
+    run = SimpleNamespace(chapters=[prior, newest], outline=[], story_bible={},
+                          project=SimpleNamespace(premise="A dispute."))
+    monkeypatch.setattr(editor, "run_book_brief", lambda run: {})
+    checked = []
+    monkeypatch.setattr(editor, "_early_recall_screen", lambda *args: "unclear")
+    monkeypatch.setattr(editor, "_review", lambda session, run, pair, context, client, scope: checked.append(pair) or "checked")
+    assert editor._early_recall_pair(None, run, newest, None, None) == "checked"
+    assert checked == [[prior, newest]]
+    prior.content = "It had only been a dream. " + original
+    assert editor._early_recall_pair(None, run, newest, None, None) is None
+    assert len(checked) == 1
+
+
+@pytest.mark.parametrize(("raw", "detailed"), [
+    ("consistent", False),
+    ("contradiction", True),
+    ("unclear", True),
+    ("truncated", True),
+    ("blank_reason", True),
+    ("fabricated_quote", True),
+    ("source_swapped", True),
+    ("extra_field", True),
+])
+def test_early_recall_screen_routes_pair_without_editing(configured_environment, monkeypatch, raw, detailed):
+    from novel_generator.services.prompts import parse_continuity_update
+    original = "Tessa burned the original orchard deed to ash, but the county kept a certified copy."
+    callback = "Tessa showed the county's certified copy of the orchard deed, not the original."
+
+    def screen(context):
+        assert original in context["actual_chapters"][0]["actual_prose"]
+        assert callback in context["actual_chapters"][1]["actual_prose"]
+        response = {"verdict": raw, "earlier_fact": original, "later_fact": callback,
+                    "interpretation": "A certified copy is not the original."}
+        if raw == "truncated":
+            return '{"verdict":"consistent","earlier_fact":'
+        if raw in {"blank_reason", "fabricated_quote", "source_swapped", "extra_field"}:
+            response["verdict"] = "consistent"
+            if raw == "blank_reason":
+                response["interpretation"] = "  "
+            elif raw == "fabricated_quote":
+                response["later_fact"] = "The courthouse burned down."
+            elif raw == "source_swapped":
+                response["later_fact"] = original
+            else:
+                response["issues"] = []
+        return json.dumps(response)
+
+    reviews = []
+    def review(context, numbers):
+        if context.get("early_recall_repair_target") is not None:
+            reviews.append(numbers)
+        return clean_review(numbers)
+
+    calls = install_fake_provider(monkeypatch, review_fn=review, screen_fn=screen)
+    with get_session_factory()() as session:
+        run = make_run(session, chapters=3)
+        earlier, middle, newest = run.chapters
+        earlier.content = original
+        earlier.continuity_update = parse_continuity_update(json.dumps({
+            "chapter_outcome": "The original is destroyed.",
+            "current_patch_status": "", "world_state": "", "timeline_entry": "The deed burns.",
+            "source_evidence": [{"kind": "object", "subject": "orchard deed",
+                                 "claim": "Only the certified copy survives.", "excerpt": original}],
+        }), source_text=original).model_dump(exclude_unset=True)
+        newest.outline_summary = "Present the orchard deed at the hearing."
+        newest.content = callback
+        newest_source = newest.content
+        run.max_words_per_chapter = 60
+        run.target_word_count = 100
+        session.commit()
+        ledger = pipeline._build_initial_ledger(parse_story_bible(_story_bible_json()))
+        editor.ensure_chapter(session, run, newest, ledger, get_settings(), object())
+        assert reviews == ([[1, 3]] if detailed else [])
+        assert calls.count(("early_recall_screen", 3)) == 1
+        assert ("autonomous_revision", 3) not in calls
+        assert newest.content == newest_source

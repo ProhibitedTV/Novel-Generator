@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import math
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -482,6 +482,20 @@ class ChapterPlan(BaseModel):
         return normalize_chapter_mode(value)
 
 
+class ContinuityEvidence(BaseModel):
+    kind: Literal["object", "relationship", "knowledge"]
+    subject: str = Field(min_length=1, max_length=100)
+    claim: str = Field(min_length=1, max_length=200)
+    excerpt: str = Field(min_length=12, max_length=320)
+
+    @field_validator("subject", "claim", "excerpt")
+    @classmethod
+    def require_visible_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Continuity evidence cannot be blank.")
+        return value
+
+
 class ChapterContinuityUpdate(BaseModel):
     chapter_outcome: str
     current_patch_status: str
@@ -504,6 +518,8 @@ class ChapterContinuityUpdate(BaseModel):
     story_turn: "ChapterStoryTurn" = Field(default_factory=lambda: ChapterStoryTurn())
     genre_state: dict[str, str] = Field(default_factory=dict)
     system_state_transitions: list[SystemStateTransition] = Field(default_factory=list)
+    source_evidence: list[ContinuityEvidence] = Field(default_factory=list)
+    source_evidence_sha256: str = ""
 
     @field_validator(
         "open_threads",

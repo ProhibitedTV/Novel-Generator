@@ -144,7 +144,10 @@ def qualification_evidence(run) -> dict:
 
 def verification_report(run, artifacts_dir: Path) -> dict:
     from .book_specs import run_book_brief
+    from .narrative_checkpoints import load_narrative_checkpoint_state
+
     brief = run_book_brief(run)
+    narrative = load_narrative_checkpoint_state(run)
     chapters = sorted(run.chapters, key=lambda chapter: chapter.chapter_number)
     expected = list(range(1, run.requested_chapters + 1))
     complete = (
@@ -176,12 +179,23 @@ def verification_report(run, artifacts_dir: Path) -> dict:
                       ("book_type", "content_kind", "structure", "genre_profile", "genre_description")},
         "task_routing": getattr(run, "task_routing", None) or {},
         "autonomous_checks_passed": bool(complete and exported and coverage["accepted"]
-            and coverage["acceptance_contract"] >= ACCEPTANCE_CONTRACT and total_ok and chapters_ok),
+            and coverage["acceptance_contract"] >= ACCEPTANCE_CONTRACT and total_ok and chapters_ok
+            and not narrative.conflicts and not narrative.ignored_chapters),
         "editorial_coverage": {key: coverage[key] for key in (
             "accepted", "acceptance_contract", "chapter_passes", "pair_passes", "pair_target",
             "developmental_passes", "identity_passes", "cross_passes", "cross_target", "whole_book_passed",
         )},
         "current_source_concerns": len(coverage["editorial_concerns"]),
+        "adjudicated_narrative_state": {
+            "objects": len(narrative.objects),
+            "knowledge_states": len(narrative.knowledge),
+            "beliefs": len(narrative.beliefs),
+            "ignored_chapters": list(narrative.ignored_chapters),
+            "conflicts": [{
+                "code": item.code, "earlier_chapter": item.previous.source.chapter,
+                "later_chapter": item.current.source.chapter,
+            } for item in narrative.conflicts],
+        },
         "error": run.error_message,
         "pipeline_complete": bool(complete and exported),
         "export_integrity": export_integrity,

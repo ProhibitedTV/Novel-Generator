@@ -164,7 +164,7 @@ def reconcile_developmental_continuity(
                         ledger,
                         story_bible,
                     ),
-                    pipeline.parse_continuity_update,
+                    lambda raw: pipeline.parse_continuity_update(raw, source_text=chapter.content),
                     f"chapter {chapter_number} post-developmental continuity reconciliation",
                     "continuity_update",
                     chapter_number,
