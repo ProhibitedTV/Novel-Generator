@@ -242,3 +242,15 @@ and whole-book audits. Repairs run before advancing to the next expensive tier
 when a preceding tier fails; all required reviews still have to pass on the
 final source. This avoids spending pairwise inference on a version already
 known to require revision.
+
+### Checking callbacks before accepting a chapter
+
+When verified continuity notes point to an earlier chapter, the editor can check
+one pair before accepting a newly drafted chapter. With an Ollama review route,
+it reads both complete passages and asks for a short verdict first. A valid
+`consistent` response skips only the detailed early check for that pair.
+`contradiction`, `unclear`, and malformed answers go to the detailed reviewer.
+The fast check cannot request edits: a correction still needs independently
+adjudicated source references from both chapters and can change only the new
+chapter. After a repair, the check reads the revised prose. Final manuscript
+audits and non-Ollama review routes are unchanged.

@@ -1149,6 +1149,77 @@ def _validate_early_recall_issues(review, chapters, repair_target: int) -> None:
         )
 
 
+_EARLY_VERDICTS = ("consistent", "contradiction", "unclear")
+
+
+def _early_recall_screen_messages(context):
+    from .provider_controls import make_ollama_controls_marker, make_output_budget_marker
+    from .structured_schema_runtime import make_schema_marker
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "verdict": {"type": "string", "enum": list(_EARLY_VERDICTS)},
+            "reason": {"type": "string", "minLength": 1, "maxLength": 240},
+        },
+        "required": ["verdict", "reason"],
+        "additionalProperties": False,
+    }
+    return [
+        make_ollama_controls_marker(think=False, temperature=0),
+        make_output_budget_marker(192),
+        {"role": "system", "content": (
+            "Compare two chapters of fiction for a factual continuity contradiction. "
+            "Read both complete passages. Return only JSON with verdict and one short reason. "
+            "Use contradiction when the later passage asserts something incompatible with an established fact. "
+            "Use consistent when the passages can both be true. A copy is not the original, a character can lie, "
+            "and a later discovery, explicit recovery, or flashback can explain an apparent mismatch. "
+            "Check who actually had access to information. Silence alone does not establish that an event "
+            "never happened. Use unclear if the facts or timeline are ambiguous. Intervening summaries and "
+            "navigation notes are hints, not proof. Do not propose edits."
+        )},
+        make_schema_marker("early_recall_screen", schema=schema),
+        {"role": "user", "content": json.dumps({
+            key: context[key] for key in (
+                "actual_chapters", "intervening_chapter_summaries", "earlier_navigation_notes",
+            )
+        }, ensure_ascii=False)},
+    ]
+
+
+def _early_recall_screen(session, run, chapter, context, client) -> str:
+    """A malformed or uncertain screen never clears a pair or authorizes an edit."""
+    pipeline = _pipeline()
+    provider, model = pipeline._resolve_stage_route(client, run, "autonomous_review")
+    if provider != "ollama":
+        return "unclear"  # Keep remote review behavior and costs unchanged.
+    pipeline._ensure_not_canceled(session, run)
+    messages = _early_recall_screen_messages(context)
+    _check_context(messages, client, provider)
+    raw = pipeline._supervised_provider_chat(
+        session, run, client, provider, model, messages,
+        stage="early_recall_screen", chapter_number=chapter.chapter_number,
+    )
+    pipeline._ensure_not_canceled(session, run)
+    try:
+        response = json.loads(raw)
+    except (ValueError, TypeError):
+        response = None
+    valid = (
+        isinstance(response, dict) and response.keys() == {"verdict", "reason"}
+        and response["verdict"] in _EARLY_VERDICTS and isinstance(response["reason"], str)
+        and 1 <= len(response["reason"].strip()) <= 240
+    )
+    verdict = response["verdict"] if valid else "unclear"
+    _record(session, run, "early_recall_screen_completed", {
+        "chapter_number": chapter.chapter_number,
+        "source_hashes": context["context_source_hashes"],
+        "verdict": verdict, "valid_output": valid,
+        "provider_name": provider, "model_name": model,
+    })
+    return verdict
+
+
 def _early_recall_pair(session, run, chapter, ledger, client):
     """At most one additional pair review per prose revision, using verified recall."""
     if chapter.chapter_number <= 1 or not (chapter.content or "").strip():
@@ -1184,6 +1255,8 @@ def _early_recall_pair(session, run, chapter, ledger, client):
     context = _cross_chapter_context(run, pair, ledger)
     context["early_recall_repair_target"] = chapter.chapter_number
     context["earlier_navigation_notes"] = strongest["source_backed_notes"]
+    if _early_recall_screen(session, run, chapter, context, client) == "consistent":
+        return None  # Only skip this early pair; final manuscript checks remain mandatory.
     return _review(session, run, pair, context, client, "cross_chapter")
 
 
