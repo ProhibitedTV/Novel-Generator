@@ -23,6 +23,15 @@ class AutonomousQualityError(RuntimeError):
 
 
 PAIR_SCOPES = {"adjacent_chapters", "cross_chapter"}
+EARLY_PAIR_RULES = (
+    "This is a pre-acceptance review. The earlier chapter is read-only. Every issue must target the "
+    "newest chapter and cite actual source paragraphs from BOTH chapters. Do not revise earlier prose. "
+    "Check whether a destroyed original is made present again, whether a copy is confused with an original, "
+    "or whether a character uses knowledge the story establishes they never acquired. Look for explicit "
+    "recovery, a duplicate, legitimate discovery, flashback, or intervening evidence before calling a contradiction. "
+    "An earlier chapter's silence about an event is not proof it never occurred. "
+    "The notes selecting this pair are navigation hints, not evidence."
+)
 ACCEPTANCE_CONTRACT = 2
 
 OUTPUT_ARTIFACT_PATTERN = re.compile(
@@ -181,12 +190,17 @@ def _near_repeated_passages(chapters):
     return matches[:12]
 
 
-def _coverage_marker(chapter_numbers, scope=None, *, paragraph_count=None, paragraph_counts=None):
+def _coverage_marker(chapter_numbers, scope=None, *, paragraph_count=None, paragraph_counts=None, repair_target=None):
     from .structured_schema_runtime import make_schema_marker, response_schema_for_stage
     schema = response_schema_for_stage("autonomous_review")
     schema["properties"]["reviewed_chapters"]["const"] = sorted(chapter_numbers)
     schema["$defs"]["EditorialIssue"]["properties"]["chapter_number"]["enum"] = sorted(chapter_numbers)
     definition = schema["$defs"]["EditorialIssue"]
+    if repair_target is not None:
+        definition["properties"]["chapter_number"]["enum"] = [repair_target]
+        definition["properties"]["repair_instruction"]["description"] = (
+            "Repair only the newest chapter. Earlier prose is read-only evidence."
+        )
     definition["required"] = list(dict.fromkeys([*definition["required"], "repair_scope"]))
     if scope in {"chapter", "final_chapter", "developmental_chapter", "canon_identity", *PAIR_SCOPES, "source_accuracy", "output_artifacts"}:
         # Complete prose in these scopes is always numbered. References also
@@ -204,7 +218,7 @@ def _coverage_marker(chapter_numbers, scope=None, *, paragraph_count=None, parag
         definition["properties"]["evidence_paragraphs"]["const"] = []
         references = definition["properties"]["source_references"]
         references.pop("const")
-        references["minItems"] = 1
+        references["minItems"] = 2 if repair_target is not None else 1
         # The decoder gets the actual paragraph range for EACH chapter. A flat
         # integer array cannot distinguish chapter 16 from paragraph 16.
         if paragraph_counts is not None:
@@ -520,6 +534,10 @@ def _adjudication_messages(scope, context, review, controls):
         instruction += "\nThe following book-form contract governs interpretation of the checks and closure requirements:\n" + contract_text(context["author_brief"])
     if scope in PAIR_SCOPES:
         instruction += "\n" + BOOKWIDE_CONTINUITY_RULES
+    if context.get("early_recall_repair_target") is not None:
+        instruction += "\n" + EARLY_PAIR_RULES + (
+            f" Repair only chapter {context['early_recall_repair_target']}."
+        )
     if scope == "developmental_chapter":
         instruction += "\n" + DEVELOPMENTAL_RULES
     if scope == "canon_identity":
@@ -533,7 +551,8 @@ def _adjudication_messages(scope, context, review, controls):
         messages.insert(0, make_ollama_controls_marker(**controls))
     messages.insert(-1, _coverage_marker(review.reviewed_chapters, scope,
         paragraph_count=len(_paragraphs(context["actual_prose"])) if "actual_prose" in context else None,
-        paragraph_counts=_source_paragraph_counts(context) if scope in PAIR_SCOPES else None))
+        paragraph_counts=_source_paragraph_counts(context) if scope in PAIR_SCOPES else None,
+        repair_target=context.get("early_recall_repair_target")))
     return messages
 
 
@@ -671,6 +690,10 @@ def _review(session, run, chapters, context: dict, client, scope: str) -> Editor
         instruction = OUTPUT_ARTIFACT_RULES + "\n" + contract_text(context.get("author_brief")) + "\n" + json.dumps(EditorialReview.model_json_schema())
     if scope in PAIR_SCOPES:
         instruction += "\n" + BOOKWIDE_CONTINUITY_RULES
+    if context.get("early_recall_repair_target") is not None:
+        instruction += "\n" + EARLY_PAIR_RULES + (
+            f" Repair only chapter {context['early_recall_repair_target']}."
+        )
     messages = [{"role": "system", "content": instruction},
                 {"role": "user", "content": json.dumps({"scope": scope, **review_context}, ensure_ascii=False)}]
     if controls:
@@ -679,7 +702,7 @@ def _review(session, run, chapters, context: dict, client, scope: str) -> Editor
     messages.insert(-1, _coverage_marker([chapter.chapter_number for chapter in chapters], scope,
         paragraph_count=len(_paragraphs(chapters[0].content or "")) if len(chapters) == 1 else None,
         paragraph_counts={chapter.chapter_number: len(_paragraphs(chapter.content or "")) for chapter in chapters}
-            if scope in PAIR_SCOPES else None))
+            if scope in PAIR_SCOPES else None, repair_target=context.get("early_recall_repair_target")))
     _check_context(messages, client, provider)
     run.current_step = "autonomous_review"
     run.current_chapter = chapters[0].chapter_number if len(chapters) == 1 else None
@@ -694,6 +717,8 @@ def _review(session, run, chapters, context: dict, client, scope: str) -> Editor
                 raise ValueError("Chapter-pair audits compare factual continuity, character identity, and causes only. Prose and ending checks belong to the separate chapter and whole-book audits.")
             if scope in PAIR_SCOPES and any(not issue.source_references for issue in review.issues):
                 raise ValueError("New chapter-pair reviews must use explicit source_references objects with separate chapter and paragraph numbers.")
+            if context.get("early_recall_repair_target") is not None:
+                _validate_early_recall_issues(review, chapters, context["early_recall_repair_target"])
             if scope == "canon_identity" and (not all((review.plot_coherent, review.prose_clean, review.ending_complete))
                 or any(i.category not in {"character", "continuity"} for i in review.issues) or review.optional_suggestions):
                 raise ValueError("Identity audits judge stable identity only, with other checks true and no optional suggestions.")
@@ -1111,6 +1136,57 @@ def _repair(session, run, chapter, ledger, issues, settings, client, phase: str,
     })
 
 
+def _validate_early_recall_issues(review, chapters, repair_target: int) -> None:
+    required = {chapter.chapter_number for chapter in chapters}
+    if review.optional_suggestions or any(
+        issue.chapter_number != repair_target
+        or {ref.chapter_number for ref in issue.source_references} != required
+        for issue in review.issues
+    ):
+        raise ValueError(
+            "Early continuity issues must target the current chapter, cite both source chapters, "
+            "and contain no optional advice."
+        )
+
+
+def _early_recall_pair(session, run, chapter, ledger, client):
+    """At most one additional pair review per prose revision, using verified recall."""
+    if chapter.chapter_number <= 1 or not (chapter.content or "").strip():
+        return None
+    from .chapter_recall import compile_chapter_recall
+
+    outline = [row for row in (run.outline or []) if row["chapter_number"] == chapter.chapter_number]
+    focus = {"title": chapter.title, "outline_summary": chapter.outline_summary, "outline": outline}
+    candidates = {
+        item.chapter_number: item for item in run.chapters
+        if item.chapter_number < chapter.chapter_number and item.status == ChapterStatus.COMPLETED
+    }
+    if not candidates:
+        return None
+
+    def relevant_rows(query):
+        rows = compile_chapter_recall(
+            run, chapter.chapter_number, focus=query, max_chars=6500,
+            recent_chapters=2, relevant_chapters=4,
+        ).payload.get("chapters", [])
+        return [row for row in rows if row.get("source_backed_notes") and row["chapter_number"] in candidates]
+
+    matched = relevant_rows(focus)
+    if not matched:
+        # An unplanned callback can be the contradiction: examine newly written
+        # prose if the outline didn't name the old fact.
+        matched = relevant_rows({**focus, "actual_prose": chapter.content})
+    if not matched:
+        return None
+    strongest = max(matched, key=lambda row: (len(row["source_backed_notes"]), row["chapter_number"]))
+    earlier = candidates[strongest["chapter_number"]]
+    pair = [earlier, chapter]
+    context = _cross_chapter_context(run, pair, ledger)
+    context["early_recall_repair_target"] = chapter.chapter_number
+    context["earlier_navigation_notes"] = strongest["source_backed_notes"]
+    return _review(session, run, pair, context, client, "cross_chapter")
+
+
 def ensure_chapter(session, run, chapter, ledger, settings, client) -> None:
     """Never carry a known bad chapter into subsequent chapter generation."""
     if not enabled(run):
@@ -1128,6 +1204,10 @@ def ensure_chapter(session, run, chapter, ledger, settings, client) -> None:
             # prose that is about to change. Never accept it without identity QA.
             identity = _review(session, run, [chapter], _identity_context(run, chapter), client, "canon_identity")
             issues.extend(identity.issues)
+        if review.passed and not issues:
+            continuity = _early_recall_pair(session, run, chapter, ledger, client)
+            if continuity:
+                issues.extend(continuity.issues)
         artifact_review = _output_artifact_review(session, run, chapter, client)
         if artifact_review:
             issues.extend(artifact_review.issues)
