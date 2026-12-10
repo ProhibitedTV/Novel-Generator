@@ -13,14 +13,18 @@ from .quality_trends import compile_quality_trend_audit
 from .story_arc_context import compile_story_arc_audit
 
 
+def _callback_target(total: int) -> int:
+    return min(24, total - 3)
+
+
 def _outline_row(number: int, total: int) -> dict[str, Any]:
     objective = f"Advance archive investigation beat {number}."
     reveal = f"Archive reveal {number}."
     character_turn = f"Iris changes strategy after consequence {number}."
-    if number == 23:
+    if number == min(23, total - 1):
         objective = "Tarin returns with evidence that reframes the old betrayal."
         character_turn = "Tarin makes an independent choice that changes Iris's options."
-    if number == 24:
+    if number == _callback_target(total):
         objective = "Use the obsidian witness key to reopen the sealed testimony without replaying its discovery."
         reveal = "The obsidian witness key authenticates the hidden testimony."
     return {
@@ -101,7 +105,11 @@ def _chapter(number: int, *, word_count: int = 2200) -> SimpleNamespace:
     }
     scene_words = f"Chapter {number} scene prose with concrete action and consequence.".split()
     repeats = (word_count + len(scene_words) - 1) // len(scene_words)
-    content = " ".join((scene_words * repeats)[:word_count])
+    planted_prose = (
+        "Iris drew the obsidian witness key from the false maintenance panel and hid it before the cataloger returned.".split()
+        if number == 4 else []
+    )
+    content = " ".join((planted_prose + scene_words * repeats)[:word_count])
     return SimpleNamespace(
         chapter_number=number,
         title=f"Archive Chapter {number}",
@@ -233,7 +241,7 @@ def run_longform_benchmark(chapter_count: int = 32) -> dict[str, Any]:
 
     run = build_synthetic_longform_run(chapter_count)
     total = run.requested_chapters
-    callback_chapter = min(24, total - 3)
+    callback_chapter = _callback_target(total)
     late_chapter = max(2, total - 1)
 
     memory = compile_memory_packet(
