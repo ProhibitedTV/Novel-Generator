@@ -416,13 +416,23 @@ def _title_line(value: str) -> str:
     return " ".join(line for part in value.splitlines() if (line := part.strip()))
 
 
+_MARKDOWN_TITLE_ESCAPES = str.maketrans({char: "\\" + char for char in "\\\x60*_[]#<>&~|"})
+
+
+def _markdown_title(value: str) -> str:
+    """Write literal title metadata, not active Markdown, links, or HTML."""
+    title = _title_line(value).translate(_MARKDOWN_TITLE_ESCAPES)
+    # The book title also appears as its own paragraph on the copyright page.
+    return re.sub(r"^(\d{1,9}[.)]|[-+])(?=\s)", lambda match: match[0][:-1] + "\\" + match[0][-1], title)
+
+
 def render_markdown(project: Project, chapters: list[ChapterDraft]) -> str:
-    lines = [f"# {_title_line(project.title)}", ""]
+    lines = [f"# {_markdown_title(project.title)}", ""]
     for chapter in chapters:
         content = _chapter_prose(chapter)
         lines.extend(
             [
-                f"## Chapter {chapter.chapter_number}: {_title_line(chapter.title)}",
+                f"## Chapter {chapter.chapter_number}: {_markdown_title(chapter.title)}",
                 "",
                 content,
                 "",
@@ -453,7 +463,7 @@ def render_publication_markdown(
     include_ai_disclosure: bool = False,
     front_matter: PublicationFrontMatter | None = None,
 ) -> str:
-    lines: list[str] = [f"# {_title_line(project.title)}", ""]
+    lines: list[str] = [f"# {_markdown_title(project.title)}", ""]
     if profile.include_front_matter:
         if front_matter is None:
             raise ValueError("Publication front matter is required for publication exports.")
@@ -461,7 +471,7 @@ def render_publication_markdown(
     for chapter in chapters:
         lines.extend(
             [
-                f"## Chapter {chapter.chapter_number}: {_title_line(chapter.title)}",
+                f"## Chapter {chapter.chapter_number}: {_markdown_title(chapter.title)}",
                 "",
                 _chapter_prose(chapter),
                 "",
@@ -551,7 +561,7 @@ def _add_front_matter(
     include_ai_disclosure: bool,
 ) -> None:
     copyright_lines = [
-        f"{_title_line(project.title)}",
+        _title_line(project.title),
         f"Copyright (c) {front_matter.copyright_year} {front_matter.author_name}. All rights reserved.",
         f"Publisher: {front_matter.publisher}",
     ]
@@ -593,11 +603,11 @@ def _front_matter_markdown(
     lines = [
         "## Copyright",
         "",
-        f"{_title_line(project.title)}",
+        _markdown_title(project.title),
         "",
-        f"Copyright (c) {front_matter.copyright_year} {front_matter.author_name}. All rights reserved.",
+        f"Copyright (c) {front_matter.copyright_year} {_markdown_title(front_matter.author_name)}. All rights reserved.",
         "",
-        f"Publisher: {front_matter.publisher}",
+        f"Publisher: {_markdown_title(front_matter.publisher)}",
         "",
         "## Dedication",
         "",
