@@ -1159,24 +1159,27 @@ def _early_recall_screen_messages(context):
     schema = {
         "type": "object",
         "properties": {
+            "earlier_fact": {"type": "string", "minLength": 12, "maxLength": 220},
+            "later_fact": {"type": "string", "minLength": 12, "maxLength": 220},
+            "interpretation": {"type": "string", "minLength": 1, "maxLength": 320},
             "verdict": {"type": "string", "enum": list(_EARLY_VERDICTS)},
-            "reason": {"type": "string", "minLength": 1, "maxLength": 240},
         },
-        "required": ["verdict", "reason"],
+        "required": ["earlier_fact", "later_fact", "interpretation", "verdict"],
         "additionalProperties": False,
     }
     return [
         make_ollama_controls_marker(think=False, temperature=0),
-        make_output_budget_marker(192),
+        make_output_budget_marker(256),
         {"role": "system", "content": (
-            "Compare two chapters of fiction for a factual continuity contradiction. "
-            "Read both complete passages. Return only JSON with verdict and one short reason. "
-            "Use contradiction when the later passage asserts something incompatible with an established fact. "
-            "Use consistent when the passages can both be true. A copy is not the original, a character can lie, "
-            "and a later discovery, explicit recovery, or flashback can explain an apparent mismatch. "
-            "Check who actually had access to information. Silence alone does not establish that an event "
-            "never happened. Use unclear if the facts or timeline are ambiguous. Intervening summaries and "
-            "navigation notes are hints, not proof. Do not propose edits."
+            "You are testing a possible continuity defect, not looking for reasons to change the story. "
+            "Output fields in this order: earlier_fact (exact brief quotation from the older chapter), "
+            "later_fact (exact brief quotation showing what actually happens in the newer chapter), "
+            "interpretation (one sentence explaining why the two events can or cannot coexist, considering "
+            "when they happened), verdict (consistent, contradiction, unclear). Read the passage literally. "
+            "A later explicit discovery changes what a character knows. A statement marked as a lie is not "
+            "a fact. A flashback occurs when the passage places it. A copy is not the original. "
+            "If the identity of a character or object is still uncertain, use unclear rather than guessing. "
+            "Navigation notes and summaries are not evidence. Return JSON only."
         )},
         make_schema_marker("early_recall_screen", schema=schema),
         {"role": "user", "content": json.dumps({
@@ -1185,6 +1188,32 @@ def _early_recall_screen_messages(context):
             )
         }, ensure_ascii=False)},
     ]
+
+
+def _parse_early_recall_screen(raw, chapters):
+    def normalize_quote(text):
+        # Permit typographic quote substitutions and line wrapping, not paraphrase.
+        return " ".join(text.translate(str.maketrans("“”‘’", "\"\"''")).split())
+
+    try:
+        response = json.loads(raw)
+    except (ValueError, TypeError):
+        return "unclear", False
+    if not isinstance(response, dict) or response.keys() != {
+        "earlier_fact", "later_fact", "interpretation", "verdict",
+    }:
+        return "unclear", False
+    if response["verdict"] not in _EARLY_VERDICTS or not isinstance(response["interpretation"], str):
+        return "unclear", False
+    if not 1 <= len(response["interpretation"].strip()) <= 320:
+        return "unclear", False
+    for key, chapter in zip(("earlier_fact", "later_fact"), chapters, strict=True):
+        quote = response[key]
+        if not isinstance(quote, str) or not 12 <= len(quote.strip()) <= 220:
+            return "unclear", False
+        if normalize_quote(quote) not in normalize_quote(chapter["actual_prose"]):
+            return "unclear", False
+    return response["verdict"], True
 
 
 def _early_recall_screen(session, run, chapter, context, client) -> str:
@@ -1201,16 +1230,7 @@ def _early_recall_screen(session, run, chapter, context, client) -> str:
         stage="early_recall_screen", chapter_number=chapter.chapter_number,
     )
     pipeline._ensure_not_canceled(session, run)
-    try:
-        response = json.loads(raw)
-    except (ValueError, TypeError):
-        response = None
-    valid = (
-        isinstance(response, dict) and response.keys() == {"verdict", "reason"}
-        and response["verdict"] in _EARLY_VERDICTS and isinstance(response["reason"], str)
-        and 1 <= len(response["reason"].strip()) <= 240
-    )
-    verdict = response["verdict"] if valid else "unclear"
+    verdict, valid = _parse_early_recall_screen(raw, context["actual_chapters"])
     _record(session, run, "early_recall_screen_completed", {
         "chapter_number": chapter.chapter_number,
         "source_hashes": context["context_source_hashes"],

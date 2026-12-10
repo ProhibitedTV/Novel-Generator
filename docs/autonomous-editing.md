@@ -247,8 +247,10 @@ known to require revision.
 
 When verified continuity notes point to an earlier chapter, the editor can check
 one pair before accepting a newly drafted chapter. With an Ollama review route,
-it reads both complete passages and asks for a short verdict first. A valid
-`consistent` response skips only the detailed early check for that pair.
+it reads both complete passages and asks for one short quotation from each
+chapter before returning a verdict. A `consistent` response with two verified
+quotes skips only the detailed early check for that pair. An exact quote
+proves provenance, not semantic correctness.
 `contradiction`, `unclear`, and malformed answers go to the detailed reviewer.
 The fast check cannot request edits: a correction still needs independently
 adjudicated source references from both chapters and can change only the new

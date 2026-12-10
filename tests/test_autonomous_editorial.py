@@ -87,7 +87,7 @@ def install_fake_provider(monkeypatch, *, review_fn=None, revision=REPAIRED, scr
         if stage == "early_recall_screen":
             if screen_fn:
                 return screen_fn(json.loads(messages[-1]["content"]))
-            return '{"verdict":"unclear","reason":"Send to detailed review."}'
+            return '{}'  # Malformed screens route to detailed review.
         return revision if stage == "autonomous_revision" else "The ledger is secured beside the ferry."
 
     monkeypatch.setattr(pipeline, "_generate_structured_output", generate)
@@ -1518,7 +1518,9 @@ def test_early_recall_audits_both_sources_and_repairs_only_current_chapter(
         screened.append(prose)
         return json.dumps({
             "verdict": "contradiction" if bad in prose else "consistent",
-            "reason": "Compare the callback against the earlier source.",
+            "earlier_fact": earlier_text,
+            "later_fact": bad if bad in prose else fixed,
+            "interpretation": "Compare the callback against the earlier source.",
         })
 
     calls = install_fake_provider(monkeypatch, review_fn=review, revision=fixed, screen_fn=screen)
@@ -1593,12 +1595,14 @@ def test_early_pair_checks_unplanned_actual_callback_and_ignores_stale_notes(mon
 
 
 @pytest.mark.parametrize(("raw", "detailed"), [
-    ('{"verdict":"consistent","reason":"A certified copy survived."}', False),
-    ('{"verdict":"contradiction","reason":"The original was destroyed."}', True),
-    ('{"verdict":"unclear","reason":"The timeline is uncertain."}', True),
-    ('{"verdict":"consistent","reason":', True),
-    ('{"verdict":"consistent","reason":"  "}', True),
-    ('{"verdict":"consistent","reason":"A copy.","issues":[]}', True),
+    ("consistent", False),
+    ("contradiction", True),
+    ("unclear", True),
+    ("truncated", True),
+    ("blank_reason", True),
+    ("fabricated_quote", True),
+    ("source_swapped", True),
+    ("extra_field", True),
 ])
 def test_early_recall_screen_routes_pair_without_editing(configured_environment, monkeypatch, raw, detailed):
     from novel_generator.services.prompts import parse_continuity_update
@@ -1608,7 +1612,21 @@ def test_early_recall_screen_routes_pair_without_editing(configured_environment,
     def screen(context):
         assert original in context["actual_chapters"][0]["actual_prose"]
         assert callback in context["actual_chapters"][1]["actual_prose"]
-        return raw
+        response = {"verdict": raw, "earlier_fact": original, "later_fact": callback,
+                    "interpretation": "A certified copy is not the original."}
+        if raw == "truncated":
+            return '{"verdict":"consistent","earlier_fact":'
+        if raw in {"blank_reason", "fabricated_quote", "source_swapped", "extra_field"}:
+            response["verdict"] = "consistent"
+            if raw == "blank_reason":
+                response["interpretation"] = "  "
+            elif raw == "fabricated_quote":
+                response["later_fact"] = "The courthouse burned down."
+            elif raw == "source_swapped":
+                response["later_fact"] = original
+            else:
+                response["issues"] = []
+        return json.dumps(response)
 
     reviews = []
     def review(context, numbers):

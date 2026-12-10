@@ -27,6 +27,55 @@ aftermath, staged decisions, motifs, and independent collection pieces. An
 unsupported review cannot require a rewrite. An unresolved required defect
 cannot be turned into a completion flag by increasing a budget or skipping a check.
 
+## Literary production engine: next qualification sequence
+
+[Issue #129](https://github.com/ProhibitedTV/Novel-Generator/issues/129) is the
+release gate. Keep the original 24-chapter, 59,604-word Orchard edition immutable.
+Evaluate future editions by independent review of their actual prose, not by
+agreement between prompts or the number of automatically approved chapters.
+
+1. **Current-source continuity first.** Derive facts from actual prose, bind
+   events to the chapter digest and an exact passage, and keep objective events
+   separate from character beliefs. Rebuild the accepted prefix after revision.
+   The version-1 reducer covers object identity/destruction and explicit
+   knowledge acquisition. It accepts only adjudicated forward-story events;
+   extraction, checkpoint persistence and runtime integration are still open.
+   Use the synthetic [local continuity screen](../examples/qualification/continuity_screen.py)
+   to measure matched cases, false clears, false escalations, token use and
+   latency before adding model calls. Use the separate 32/64-chapter
+   [retrieval benchmark](longform-benchmark.md) to test whether the source is
+   retrieved in the first place.
+2. **Resume a production worker, not a prompt demo.** Run a fresh three-chapter
+   autonomous job in an isolated database with an installed local model. Keep the
+   same brief and model for baseline and candidate. Include an explicit object
+   state change, a legitimate discovery, and a later callback that must preserve
+   both. Log token and VRAM usage, retries, repair count, restart/resume results,
+   completion within the agreed word band, and matching DOCX/Markdown prose.
+3. **Plan in layers without re-planning the past.** Persist scene/beat goals and
+   unresolved obligations as work products beneath the existing book/chapter
+   plan. Replan only the unwritten suffix. Add chronology and relationships to
+   the narrative state only after measuring contradictions and false alarms for
+   those event types. Outlines and retrieved summaries are hints, not facts.
+4. **Improve the reading experience.** Compare blinded excerpts for character
+   voice, scene purpose, consequence, pacing and payoff. Report findings with
+   citations and preserve intentional stylistic choices. Keep independent
+   review and bounded passage repair; add a new model role only when it beats
+   the baseline at a measured cost. Track quality on private manuscript copies.
+5. **Qualify Orchard, then a different book.** Require 24 chapters, 54,000–66,000
+   prose words, source-current editorial evidence and clean exports. Independently
+   inspect the original failure locations and sample intact callbacks, distinct
+   voices, scene changes and the ending. Test a second premise before claiming
+   broad literary quality or scaling to 80,000–160,000 words.
+
+Use an activated development environment on Anubis with the installed model:
+
+```powershell
+python examples/qualification/continuity_screen.py --model qwen3.5:9b --context-tokens 8192
+```
+
+This command only sends synthetic passages to loopback Ollama. It does not load
+a manuscript, change a database, pull a model or qualify a release.
+
 ## Optional illustrations
 
 The image settings and text-only metadata foundations are implemented. Continue
