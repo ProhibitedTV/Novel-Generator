@@ -170,8 +170,8 @@ def test_worker_heartbeat_is_scoped_to_live_owner_and_preserves_run_content(conf
         prose = run.chapters[0].content
         session.commit()
         updated_at = run.updated_at
-    assert not publish_heartbeat(factory, run_id, "worker-b", now=now)
-    assert publish_heartbeat(factory, run_id, "worker-a", now=now)
+    assert not publish_heartbeat(factory, run_id, "worker-b", recovery_count=0, now=now)
+    assert publish_heartbeat(factory, run_id, "worker-a", recovery_count=0, now=now)
     with factory() as session:
         run = get_run(session, run_id)
         assert run.last_heartbeat_at == now
@@ -179,7 +179,7 @@ def test_worker_heartbeat_is_scoped_to_live_owner_and_preserves_run_content(conf
         assert run.chapters[0].content == prose
         run.status = RunStatus.COMPLETED
         session.commit()
-    assert not publish_heartbeat(factory, run_id, "worker-a", now=now + timedelta(seconds=30))
+    assert not publish_heartbeat(factory, run_id, "worker-a", recovery_count=0, now=now + timedelta(seconds=30))
     with factory() as session:
         assert get_run(session, run_id).last_heartbeat_at == now
 
@@ -203,7 +203,7 @@ def test_worker_heartbeat_continues_while_processing_and_stops_on_exit(configure
             pulsed.set()
         return result
     monkeypatch.setattr(worker_heartbeat, "publish_heartbeat", observe)
-    with worker_heartbeat.maintain_worker_heartbeat(factory, run_id, "worker-a", interval_seconds=0.01):
+    with worker_heartbeat.maintain_worker_heartbeat(factory, run_id, "worker-a", recovery_count=0, interval_seconds=0.01):
         assert pulsed.wait(5)
         # A slow inference with no new model output still has a fresh owner.
         with factory() as session:

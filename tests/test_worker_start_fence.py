@@ -2,7 +2,8 @@ import pytest
 
 from novel_generator.dependencies import get_session_factory
 from novel_generator.models import RunStatus
-from novel_generator.repositories import get_run
+from novel_generator.repositories import claim_next_queued_run, get_run, recover_running_runs
+from novel_generator.services.worker_heartbeat import publish_heartbeat
 from novel_generator.services import runner
 from novel_generator.settings import get_settings
 from test_autonomous_editorial import make_run
@@ -12,7 +13,7 @@ class StopPoll(Exception):
     pass
 
 
-@pytest.mark.parametrize("transition", ["same_owner", "replacement", "canceled"])
+@pytest.mark.parametrize("transition", ["same_owner", "replacement", "canceled", "same_id_new_claim"])
 def test_worker_checks_the_claim_is_current_before_inference(configured_environment, monkeypatch, transition):
     factory = get_session_factory()
     with factory() as session:
@@ -37,6 +38,13 @@ def test_worker_checks_the_claim_is_current_before_inference(configured_environm
             with factory() as other:
                 run = get_run(other, run_id)
                 assert run.status == RunStatus.RUNNING and run.worker_id == polls[0]
+                if transition == "same_id_new_claim":
+                    assert recover_running_runs(other) == 1
+                    other.commit()
+                    newest = claim_next_queued_run(other, polls[0])
+                    assert newest.id == run_id and newest.recovery_count == 1
+                    other.commit()
+                    return {}
                 run.worker_id = "replacement-worker" if transition == "replacement" else None
                 if transition == "canceled":
                     run.status = RunStatus.CANCELED
@@ -69,3 +77,25 @@ def test_worker_checks_the_claim_is_current_before_inference(configured_environm
             assert run.worker_id == "replacement-worker"
         if transition == "canceled":
             assert run.status == RunStatus.CANCELED
+
+
+def test_pulse_rejects_an_old_claim_even_if_worker_id_was_reused(configured_environment):
+    factory = get_session_factory()
+    with factory() as session:
+        run = make_run(session)
+        run.status = RunStatus.QUEUED
+        run_id = run.id
+        session.commit()
+        assert claim_next_queued_run(session, "reused").recovery_count == 0
+        session.commit()
+        assert recover_running_runs(session) == 1
+        session.commit()
+        claimed = claim_next_queued_run(session, "reused")
+        assert claimed.recovery_count == 1
+        expected_heartbeat = claimed.last_heartbeat_at
+        session.commit()
+
+    assert not publish_heartbeat(factory, run_id, "reused", recovery_count=0)
+    with factory() as session:
+        assert get_run(session, run_id).last_heartbeat_at == expected_heartbeat
+    assert publish_heartbeat(factory, run_id, "reused", recovery_count=1)

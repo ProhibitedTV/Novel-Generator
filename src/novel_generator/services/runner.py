@@ -85,8 +85,9 @@ def run_worker_loop(settings: Settings) -> None:
             if stale_count:
                 logger.warning("Recovered %s stale running runs.", stale_count)
             run = claim_next_queued_run(session, worker_id=worker_id)
-            session.commit()
             run_id = run.id if run is not None else None
+            claim_recovery_count = run.recovery_count if run is not None else None
+            session.commit()
 
         if run_id is None:
             if settings.ollama_model_maintenance != "off":
@@ -108,12 +109,12 @@ def run_worker_loop(settings: Settings) -> None:
             try:
                 # Provider setup commits separately from claiming. Confirm
                 # ownership and pulse before starting any model work.
-                if not publish_heartbeat(session_factory, run_id, worker_id):
+                if not publish_heartbeat(session_factory, run_id, worker_id, recovery_count=claim_recovery_count):
                     logger.info("Skipping run %s before inference: claim is no longer current.", run_id)
                     continue
                 client = ProviderManager(settings, provider_configs)
                 with maintain_worker_heartbeat(
-                    session_factory, run_id, worker_id,
+                    session_factory, run_id, worker_id, recovery_count=claim_recovery_count,
                     interval_seconds=min(30.0, settings.run_stale_after_seconds / 3),
                 ):
                     process_run_safe(session, run, settings, client)
