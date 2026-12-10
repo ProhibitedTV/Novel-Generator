@@ -41,8 +41,10 @@ agreement between prompts or the number of automatically approved chapters.
    knowledge acquisition. It accepts only adjudicated forward-story events;
    approved events can now be saved as revision-bound references in the run's
    existing event history. The qualification report exposes stale chapters and
-   conflicts without copying their prose. Independent event extraction and
-   integration into drafting are still open.
+   conflicts without copying their prose. The opt-in adjudication service uses
+   two distinct installed model digests and discards unsupported or ambiguous
+   proposals. It is not enabled in drafting. Real two-model accuracy and
+   performance qualification is still open.
    Use the synthetic [local continuity screen](../examples/qualification/continuity_screen.py)
    to measure matched cases, false clears, false escalations, token use and
    latency before adding model calls. Use the separate 32/64-chapter
