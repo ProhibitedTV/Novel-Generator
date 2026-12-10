@@ -479,3 +479,30 @@ def test_qualification_report_distinguishes_explicit_resume_from_automatic_recov
     evidence = verification_report(run, tmp_path)["qualification_evidence"]
     assert evidence["explicit_resume_observed"]
     assert len(evidence["qualification_launches"]) == 2
+
+
+def test_qualification_rejects_current_or_stale_adjudicated_conflict(tmp_path):
+    from novel_generator.services.narrative_checkpoints import EVENT_TYPE, _serialized
+    from novel_generator.services.narrative_state import ObjectEvent, bind_chapter_events
+
+    run = _run(tmp_path)
+    run.chapters[0].content = "The original charter burned into ash."
+    run.chapters[1].content = "The intact original charter returned home."
+    (tmp_path / "markdown").write_text(render_markdown(run.project, run.chapters), encoding="utf-8")
+    render_docx(run.project, run.chapters, tmp_path / "docx")
+    _accept(run)
+    assert verification_report(run, tmp_path)["autonomous_checks_passed"]
+    for chapter, state in zip(run.chapters, ("destroyed", "present"), strict=True):
+        event = ObjectEvent(kind="object", object_id="charter", state=state, excerpt=chapter.content)
+        _event(run, EVENT_TYPE, _serialized(bind_chapter_events(chapter.chapter_number, chapter.content, [event])))
+    report = verification_report(run, tmp_path)
+    assert report["pipeline_complete"]
+    assert not report["autonomous_checks_passed"]
+    assert report["adjudicated_narrative_state"]["conflicts"] == [{
+        "code": "destroyed_object_reappears", "earlier_chapter": 1, "later_chapter": 2,
+    }]
+    assert "burned into ash" not in json.dumps(report["adjudicated_narrative_state"])
+    run.chapters[1].content = "The certified copy of the charter returned."
+    report = verification_report(run, tmp_path)
+    assert report["adjudicated_narrative_state"]["ignored_chapters"] == [2]
+    assert not report["autonomous_checks_passed"]
