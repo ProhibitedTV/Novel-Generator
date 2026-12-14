@@ -70,6 +70,15 @@ def qualification_launch_evidence(args, settings, provider) -> dict:
             "requested_model_roles": routes, "initial_model_observations": observations}
 
 
+def _qualification_metrics(attempt) -> dict | None:
+    """Ignore malformed optional historical telemetry without losing run evidence."""
+    metadata = attempt.attempt_metadata
+    if not isinstance(metadata, dict) or not metadata:
+        return None
+    metrics = metadata.get("provider_metrics", {})
+    return metrics if isinstance(metrics, dict) else None
+
+
 def qualification_evidence(run) -> dict:
     """Summarize persisted observations, including failed and interrupted work."""
     from .run_diagnostics import safe_message
@@ -96,9 +105,9 @@ def qualification_evidence(run) -> dict:
         if attempt.duration_ms is not None:
             row["timed_attempts"] += 1
             row["recorded_duration_ms"] += attempt.duration_ms
-        metrics = (attempt.attempt_metadata or {}).get("provider_metrics") or {}
+        metrics = _qualification_metrics(attempt) or {}
         prompt, completion = metrics.get("prompt_eval_count"), metrics.get("eval_count")
-        if isinstance(prompt, int) and isinstance(completion, int):
+        if type(prompt) is int and prompt >= 0 and type(completion) is int and completion >= 0:
             row["token_metric_attempts"] += 1
             row["prompt_tokens"] += prompt
             row["completion_tokens"] += completion
@@ -198,8 +207,8 @@ def verification_report(run, artifacts_dir: Path) -> dict:
         "fallback_events": [{"type": event.event_type, "payload": event.payload}
                             for event in run.events if "fallback" in event.event_type],
         "failed_attempts": sum(attempt.status == "failed" for attempt in run.stage_attempts),
-        "provider_metrics": [attempt.attempt_metadata.get("provider_metrics", {})
-                             for attempt in run.stage_attempts if attempt.attempt_metadata],
+        "provider_metrics": [metrics for attempt in run.stage_attempts
+                             if (metrics := _qualification_metrics(attempt)) is not None],
         "artifacts": artifact_paths,
         "quality_note": "Automated acceptance is not proof of logical consistency; it records the configured checks and cannot guarantee detection of every narrative defect.",
     }
