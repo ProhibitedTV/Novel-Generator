@@ -479,3 +479,47 @@ def test_qualification_report_distinguishes_explicit_resume_from_automatic_recov
     evidence = verification_report(run, tmp_path)["qualification_evidence"]
     assert evidence["explicit_resume_observed"]
     assert len(evidence["qualification_launches"]) == 2
+
+
+def test_qualification_report_ignores_malformed_optional_attempt_metrics(tmp_path):
+    run = _run(tmp_path)
+    _accept(run)
+    def attempt(metadata):
+        return SimpleNamespace(stage="chapter_draft", provider_name="ollama",
+                               model_name="local-model", status="success", duration_ms=100,
+                               attempt_metadata=metadata)
+    valid = {"prompt_eval_count": 120, "eval_count": 240}
+    invalid_counters = [
+        {"prompt_eval_count": True, "eval_count": 2},
+        {"prompt_eval_count": 10, "eval_count": -2},
+        {"prompt_eval_count": "10", "eval_count": 2},
+        {"prompt_eval_count": 10},
+    ]
+    run.stage_attempts = [
+        attempt(["legacy"]), attempt("legacy"), attempt(42),
+        attempt({"provider_metrics": ["legacy"]}),
+        attempt({"provider_metrics": "legacy"}),
+        attempt({"provider_metrics": None}),
+        *[attempt({"provider_metrics": metrics}) for metrics in invalid_counters],
+        attempt({"provider_metrics": valid}),
+    ]
+    report = verification_report(run, tmp_path)
+    assert report["autonomous_checks_passed"]
+    stage, = report["qualification_evidence"]["stages"]
+    assert stage["attempts"] == 11 and stage["timed_attempts"] == 11
+    assert stage["recorded_duration_ms"] == 1100
+    assert stage["token_metric_attempts"] == 1
+    assert (stage["prompt_tokens"], stage["completion_tokens"]) == (120, 240)
+    assert report["provider_metrics"] == invalid_counters + [valid]
+
+
+def test_qualification_token_metrics_preserve_measured_zero(tmp_path):
+    run = _run(tmp_path)
+    run.stage_attempts = [SimpleNamespace(
+        stage="chapter_draft", provider_name="ollama", model_name="local-model",
+        status="success", duration_ms=0,
+        attempt_metadata={"provider_metrics": {"prompt_eval_count": 0, "eval_count": 0}},
+    )]
+    stage, = verification_report(run, tmp_path)["qualification_evidence"]["stages"]
+    assert stage["token_metric_attempts"] == 1
+    assert stage["prompt_tokens"] == stage["completion_tokens"] == 0
