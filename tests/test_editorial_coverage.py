@@ -1,3 +1,4 @@
+import pytest
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -94,3 +95,52 @@ def test_no_missing_or_duplicate_sources_count_as_complete():
     run.chapters.pop()
     assert not review_coverage(run)["accepted"]
     assert review_coverage(run)["chapter_passes"] == 0
+
+
+@pytest.mark.parametrize("invalid", [None, True, False, 0, -1, "1", "2", 1.0, [], {}, 3])
+def test_explicit_invalid_contract_never_certifies_legacy_or_current_audits(invalid):
+    run = book(2)
+    review_all(run, bound=True)
+    accept(run)
+    assert review_coverage(run)["accepted"]
+    # A newer marker with the same source but unsupported version cannot
+    # borrow an earlier valid marker's contract.
+    accept(run)
+    run.events[-1].payload["acceptance_contract"] = invalid
+    coverage = review_coverage(run)
+    assert not coverage["accepted"]
+    assert coverage["acceptance_contract"] == 0
+    assert coverage["chapter_passes"] == 2
+    assert coverage["pair_passes"] == 1
+    assert coverage["whole_book_passed"]
+
+
+def test_invalid_contract_cannot_infer_binding_for_unbound_legacy_reviews():
+    run = book(2)
+    review_all(run)
+    accept(run)
+    run.events[-1].payload["acceptance_contract"] = True
+    coverage = review_coverage(run)
+    assert not coverage["accepted"]
+    assert coverage["chapter_passes"] == 0
+
+
+def test_malformed_event_shapes_do_not_hide_valid_audit_history():
+    run = book(2)
+    for payload in ([], "legacy", {"scope": []}, {"scope": {}}):
+        run.events.append(SimpleNamespace(event_type="autonomous_review_completed",
+            payload=payload, sequence=len(run.events) + 1, created_at=datetime(2026, 10, 13)))
+    review_all(run, bound=True)
+    accept(run)
+    coverage = review_coverage(run)
+    assert coverage["accepted"] and coverage["chapter_passes"] == 2
+
+
+def test_explicit_malformed_context_hashes_are_not_source_bound_evidence():
+    run = book(2)
+    review_all(run, bound=True)
+    run.events[0].payload["context_source_hashes"] = []
+    accept(run)
+    coverage = review_coverage(run)
+    assert not coverage["accepted"]
+    assert set(coverage["chapter_reviews"]) == {2}

@@ -1,6 +1,10 @@
 """Current-source editorial evidence, separate from historical draft scorecards."""
 from .autonomous_contracts import EditorialReview
-from .autonomous_editorial import _hash
+from .autonomous_editorial import ACCEPTANCE_CONTRACT, _hash
+
+
+def _payload(event):
+    return event.payload if isinstance(event.payload, dict) else {}
 
 
 def review_coverage(run):
@@ -12,13 +16,18 @@ def review_coverage(run):
     source_complete = bool(expected) and [chapter.chapter_number for chapter in chapters] == expected and all((chapter.content or "").strip() for chapter in chapters)
     accepted = next((event for event in reversed(events)
         if event.event_type == "autonomous_quality_passed" and source_complete
-        and (event.payload or {}).get("manuscript_hash") == manuscript_hash), None)
-    contract = (accepted.payload or {}).get("acceptance_contract", 1) if accepted else 2
+        and _payload(event).get("manuscript_hash") == manuscript_hash), None)
+    raw_contract = _payload(accepted).get("acceptance_contract", 1) if accepted else ACCEPTANCE_CONTRACT
+    # Missing version is the historical contract 1; explicit malformed or
+    # unknown versions must never silently weaken the current acceptance gate.
+    contract = raw_contract if type(raw_contract) is int and raw_contract in (1, ACCEPTANCE_CONTRACT) else 0
     reviews = {}
     for event in events:
-        payload = event.payload or {}
+        if event.event_type != "autonomous_review_completed":
+            continue
+        payload = _payload(event)
         scope = payload.get("scope")
-        if event.event_type != "autonomous_review_completed" or scope not in {"final_chapter", "developmental_chapter", "canon_identity", "adjacent_chapters", "cross_chapter", "whole_book"}:
+        if not isinstance(scope, str) or scope not in {"final_chapter", "developmental_chapter", "canon_identity", "adjacent_chapters", "cross_chapter", "whole_book"}:
             continue
         try:
             review = EditorialReview.model_validate(payload.get("review"))
@@ -33,7 +42,9 @@ def review_coverage(run):
                 scope == "whole_book" and numbers != expected):
             continue
         bound_hashes = payload.get("source_hashes")
-        context_hashes = payload.get("context_source_hashes") or {}
+        context_hashes = payload.get("context_source_hashes")
+        if context_hashes is None:
+            context_hashes = {}
         if not isinstance(context_hashes, dict) or any(source_hashes.get(number) != digest for number, digest in context_hashes.items()):
             continue
         if scope in {"cross_chapter", "developmental_chapter"}:
@@ -43,7 +54,7 @@ def review_coverage(run):
         if bound_hashes is not None:
             if bound_hashes != {str(number): source_hashes.get(str(number)) for number in numbers}:
                 continue
-        elif contract >= 2 or not accepted or event.sequence > accepted.sequence:
+        elif contract != 1 or not accepted or event.sequence > accepted.sequence:
             # Old events did not store individual hashes. Infer their binding
             # only for legacy contract 1 acceptance snapshots matching current prose.
             continue
@@ -65,11 +76,11 @@ def review_coverage(run):
     book = reviews.get(("whole_book", tuple(expected)))
     chapter_passes = sum(review["passed"] for review in chapter_reviews.values())
     pair_passes = sum(review["passed"] for review in pair_reviews)
-    complete = bool(accepted and chapter_passes == len(expected) and pair_passes == max(0, len(expected) - 1) and book and book["passed"])
+    complete = bool(accepted and contract in (1, ACCEPTANCE_CONTRACT) and chapter_passes == len(expected) and pair_passes == max(0, len(expected) - 1) and book and book["passed"])
     if contract >= 2:
         complete = complete and developmental_passes == len(expected) and identity_passes == len(expected) and cross_passes == cross_target
     concerns = [event.payload for event in events if event.event_type == "editorial_concerns_recorded"
-        and (event.payload or {}).get("manuscript_hash") == manuscript_hash
+        and _payload(event).get("manuscript_hash") == manuscript_hash
         and (not accepted or event.sequence > accepted.sequence)]
     if concerns:
         complete = False
