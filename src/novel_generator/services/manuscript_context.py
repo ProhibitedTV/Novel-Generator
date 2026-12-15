@@ -10,6 +10,7 @@ class ManuscriptCapsules:
     chapters: list[dict[str, Any]]
     output_chars: int
     mode: str
+    omitted_chapters: int = 0
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -163,12 +164,36 @@ def compile_manuscript_capsules(
         if size <= budget:
             return ManuscriptCapsules(chapters=payload, output_chars=size, mode="minimal")
 
-    payload = [
-        {
-            "chapter_number": int(getattr(chapter, "chapter_number", 0) or 0),
-            "title": _text(getattr(chapter, "title", ""), 80),
-            "summary": _text(getattr(chapter, "summary", ""), 120),
-        }
-        for chapter in chapter_list
-    ]
-    return ManuscriptCapsules(chapters=payload, output_chars=_json_chars(payload), mode="minimal")
+    for title_limit, summary_limit in ((80, 120), (50, 70), (30, 35), (20, 15)):
+        payload = [
+            {
+                "chapter_number": int(getattr(chapter, "chapter_number", 0) or 0),
+                "title": _text(getattr(chapter, "title", ""), title_limit),
+                "summary": _text(getattr(chapter, "summary", ""), summary_limit),
+            }
+            for chapter in chapter_list
+        ]
+        size = _json_chars(payload)
+        if size <= budget:
+            return ManuscriptCapsules(chapters=payload, output_chars=size, mode="minimal")
+
+    index = [{"chapter_number": int(getattr(chapter, "chapter_number", 0) or 0)} for chapter in chapter_list]
+    size = _json_chars(index)
+    if size <= budget:
+        return ManuscriptCapsules(chapters=index, output_chars=size, mode="index")
+
+    # Preserve the ending's position and disclose chapters we could not include.
+    kept = []
+    final = index[-1]
+    used = 2 + _json_chars(final)
+    for row in index[:-1]:
+        cost = 1 + _json_chars(row)
+        if used + cost > budget:
+            break
+        kept.append(row)
+        used += cost
+    kept.append(final)
+    return ManuscriptCapsules(
+        chapters=kept, output_chars=_json_chars(kept), mode="index",
+        omitted_chapters=len(index) - len(kept),
+    )

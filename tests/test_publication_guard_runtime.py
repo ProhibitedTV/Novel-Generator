@@ -125,6 +125,38 @@ def test_publication_blockers_allow_each_central_candidate_when_each_is_classifi
     assert not any("ending promise" in blocker for blocker in blockers)
 
 
+def test_uncertain_closure_notes_keep_the_ending_blocker() -> None:
+    for note in (
+        "Whether the Iris/Tarin trust fracture is intentional aftermath is still unclear.",
+        "The Iris/Tarin trust fracture is intentional aftermath?",
+        "I doubt the Iris/Tarin trust fracture is intentional aftermath.",
+        "The Iris/Tarin trust fracture is mentioned here; the lost crown was resolved on page.",
+    ):
+        qa = ManuscriptQaReport(ending_coherence_notes=[note])
+        assert any("ending promise" in item for item in compile_publication_blockers(_run(), qa)), note
+
+
+def test_planned_or_conditional_closure_does_not_clear_publication_readiness() -> None:
+    for note in (
+        "If Iris leaves the city, the Iris/Tarin trust fracture is intentional aftermath.",
+        "The Iris/Tarin trust fracture should be classified as intentional aftermath.",
+        "The Iris/Tarin trust fracture would be resolved on page in the next draft.",
+        "The proposed classification of the Iris/Tarin trust fracture is intentional aftermath.",
+        "The Iris/Tarin trust fracture is resolved on page, but the manuscript never shows the payoff.",
+        "The Iris/Tarin trust fracture is intentional aftermath, but that reading is not supported by the text.",
+    ):
+        run = _run()
+        run.continuity_ledger["open_promises_by_name"] = {
+            "public_exposure": "Expose the archive conspiracy publicly to the districts."
+        }
+        qa = ManuscriptQaReport(ending_coherence_notes=[
+            "The archive conspiracy public exposure is resolved on page when the districts receive the evidence.",
+            note,
+        ])
+        assert any("1 of 2" in blocker and "candidate-specific" in blocker
+                   for blocker in compile_publication_blockers(run, qa)), note
+
+
 def test_publication_blockers_detect_material_whole_book_length_miss() -> None:
     run = _run(words_each=1500, target=10_000)
     run.continuity_ledger = {
@@ -341,3 +373,33 @@ def test_readiness_wrapper_downgrades_false_publication_ready_result() -> None:
     assert any(item.startswith("Publication blocker:") for item in result.warnings)
     assert pipeline.events[-1][0] == "publication_readiness_guard_applied"
     assert session.commits == 1
+
+
+def test_actual_readiness_gate_emits_only_the_final_label_and_score(monkeypatch) -> None:
+    from novel_generator.services import pipeline
+
+    for disputed, expected_label, expected_score in (
+        (True, "needs editorial revision", 6),
+        (False, "publication-ready", 8),
+    ):
+        run = _run()
+        run.continuity_ledger["open_promises_by_name"] = {
+            "public_exposure": "Expose the archive conspiracy publicly to the districts."
+        }
+        notes = [
+            "The archive conspiracy public exposure is resolved on page when the districts receive the evidence.",
+            ("The Iris/Tarin trust fracture is resolved on page, but the manuscript never shows the payoff."
+             if disputed else "The Iris/Tarin trust fracture is intentional aftermath after their final decision."),
+        ]
+        events = []
+        monkeypatch.setattr(pipeline, "record_event", lambda session, row, name, payload: events.append((name, payload)))
+        gate = _wrap_readiness_gate(pipeline._apply_publication_readiness_gate, pipeline_module=pipeline)
+        session = _Session()
+        result = gate(session, run, ManuscriptQaReport(ending_coherence_notes=notes))
+        expected_events = (["publication_readiness_completed", "publication_readiness_guard_applied"]
+                           if disputed else ["publication_readiness_completed"])
+        assert [name for name, _ in events] == expected_events
+        complete = next(payload for name, payload in events if name == "publication_readiness_completed")
+        assert complete["label"] == result.publication_readiness_label == expected_label
+        assert complete["publication_readiness_score"] == result.publication_readiness_scores["publication_readiness"] == expected_score
+        assert session.commits == 1

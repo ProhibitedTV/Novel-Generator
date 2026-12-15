@@ -59,3 +59,14 @@ def test_synthetic_pacing_fixture_metadata_matches_actual_prose_length() -> None
         assert run.chapters[0].word_count == 2_200
         assert run.chapters[-1].word_count == 1_600
         assert all(chapter.word_count == len(chapter.content.split()) for chapter in run.chapters)
+
+
+
+def test_24_chapter_fixture_places_the_callback_at_the_tested_beat() -> None:
+    run = build_synthetic_longform_run(24)
+    assert "obsidian witness key" in run.chapters[3].content
+    assert "obsidian witness key" in run.outline[20]["objective"]
+    assert run.chapters[3].word_count == len(run.chapters[3].content.split())
+    report = run_longform_benchmark(24)
+    assert report["checks"]["buried_callback_recalled"]
+    assert report["score"] == "9/9"
